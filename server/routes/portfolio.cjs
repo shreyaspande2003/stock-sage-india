@@ -12,7 +12,11 @@ const cache = require('../utils/cache.cjs');
 
 // Configure multer for file upload (supports up to 10MB CSV or Excel files)
 const storage = multer.memoryStorage();
-const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => (/\.(csv|xlsx|xls)$/i.test(file.originalname || '') ? cb(null, true) : cb(new Error('Only .csv, .xlsx or .xls files are accepted'))),
+});
 
 // Static ISIN -> NSE Ticker Dictionary (covers user holdings and top Indian assets)
 const ISIN_TO_SYMBOL_MAP = {
@@ -590,6 +594,10 @@ router.post('/upload', upload.single('portfolio'), async (req, res) => {
 
 // Auto-load statement from Downloads folder (one-click restore)
 router.all('/load-groww-file', async (req, res) => {
+  // Reads from the SERVER's Downloads folder — only meaningful when server == your own laptop.
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_LOCAL_FILE_LOAD !== 'true') {
+    return res.status(404).json({ error: 'Not available on a hosted deployment.' });
+  }
   try {
     const fs = require('fs');
     const path = require('path');

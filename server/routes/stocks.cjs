@@ -80,22 +80,23 @@ router.get('/regime', async (req, res) => {
   }
 });
 
-// Run or fetch portfolio backtest results
-const { PortfolioBacktest } = require('../backtest/portfolio_backtest.cjs');
-const cache = require('../utils/cache.cjs');
-router.get('/backtest', async (req, res) => {
+// Serve the LAST saved backtest report (written by `npm run backtest`). Never runs a simulation inside a web request
+// and never fabricates numbers: if no real report exists, the card simply has nothing to show.
+const fs = require('fs');
+const path = require('path');
+router.get('/backtest', (req, res) => {
+  const f = path.join(__dirname, '../../data/backtest_report.json');
+  if (!fs.existsSync(f)) return res.status(404).json({ error: 'No backtest report yet. Run: npm run backtest' });
   try {
-    const cacheKey = 'backtest:portfolio:results';
-    const cached = cache.get(cacheKey);
-    if (cached) return res.json(cached);
-
-    const bt = new PortfolioBacktest(500000);
-    const results = await bt.run(1.5);
-    cache.set(cacheKey, results, 3600); // 1 hour cache
-    res.json(results);
+    const r = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const S = r.strategy;
+    res.json({
+      winRate: S.winRatePct, profitFactor: S.profitFactor, maxDrawdownPct: S.maxDrawdownPct, totalTrades: S.trades,
+      netReturnPct: S.netReturnPct, niftyReturnPct: r.nifty.returnPct, expectancyR: S.expectancyR, outOfSample: S.outOfSample,
+      generatedAt: r.generatedAt, dataSource: r.dataSource, synthetic: r.synthetic, passed: r.passed, checks: r.checks,
+    });
   } catch (err) {
-    console.error('[Route] Backtest error:', err.message);
-    res.status(500).json({ error: 'Failed to run backtest' });
+    res.status(500).json({ error: 'Backtest report unreadable' });
   }
 });
 

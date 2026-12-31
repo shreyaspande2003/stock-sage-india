@@ -14,7 +14,7 @@ function initializeAI(apiKey) {
   if (!apiKey) throw new Error('API key is required');
   openRouterKey = apiKey.trim();
   const provider = openRouterKey.startsWith('AIza') ? 'Google Gemini Native' : 'OpenRouter';
-  console.log(`[AIEngine] Initialized ${provider} with key starting with ${openRouterKey.substring(0, 5)}...`);
+  console.log(`[AIEngine] Initialized ${provider}.`);
 }
 
 function isInitialized() {
@@ -29,10 +29,10 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // Direct Google Gemini API caller for keys starting with AIza
 async function callGoogleGemini(apiKey, prompt) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },   // header, not URL (URLs end up in logs)
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: {

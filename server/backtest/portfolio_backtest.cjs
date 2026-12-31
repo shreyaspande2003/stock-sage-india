@@ -1,640 +1,357 @@
-// Multi-Stock Event-Driven Realistic Portfolio Backtester — StockSage India Quant V3.1
-// Implements Institutional Realism: Full Indian Regulatory Friction (STT, GST, Stamp Duty, DP charges),
-// Same-Bar Ambiguity (Stop Hits First), Gap-Through-Stop fills, Circuit Limit Vetoes,
-// ATR Scaled Targets, Integer Shares, Random Baseline Benchmark, Nifty Benchmark, and Monte Carlo Drawdown VaR.
+// StockSage — event-driven portfolio backtest (rewrite).
+//
+// What changed vs. the old script (see README_BACKTEST.md):
+//  • NO synthetic-data fallback. Missing data => hard error. Banner states the exact data source.
+//  • Tests the SAME signal code path as the live scanner (services/signalPipeline) incl. real RS and the playbook's own
+//    entry/stop/T1/T2 (the old test hard-coded 1.8/3.0/5.5 ATR and ignored the playbook).
+//  • Shared trade engine (services/tradeEngine): delivery STT both sides, circuit-veto bug fixed, partial exits no longer
+//    counted as separate trades, R-multiples net of all costs, time-stops at next open.
+//  • Random-entry baseline: N seeded runs (distribution, not one lucky draw), same sizing/regime/exits, entries random.
+//  • Nifty buy-and-hold benchmark, in-sample / out-of-sample split, post-tax estimate, explicit pass/fail checklist.
+//
+// Usage: node server/backtest/portfolio_backtest.cjs --years 5 --limit 60 --baseline-runs 100
+//        add --offline to use only cached data in data/ohlcv ; --refresh to force re-download.
 
-const YahooFinance = require('yahoo-finance2').default;
-const yf = new YahooFinance({ suppressNotices: ['ripHistorical', 'yahooSurvey'] });
-const { calculateIndicators } = require('../services/technicalAnalysis.cjs');
-const { buildSwingPlaybook } = require('../services/swingEngine.cjs');
-const { analyzeMultiTimeframe } = require('../services/profitMaximizerEngine.cjs');
+const fs = require('fs');
+const path = require('path');
+const { ATR } = require('technicalindicators');
 const config = require('../config/v2_config.json');
+const { UNIVERSE_200 } = require('../config/universe200.cjs');
+const { loadMany } = require('../services/ohlcvStore.cjs');
+const { makeNiftyContext, regimeOn, minScoreFor, passesUniverse, evaluateSignal, SIGNAL_WINDOW_BARS } = require('../services/signalPipeline.cjs');
+const T = require('../services/tradeEngine.cjs');
 
-const DEFAULT_UNIVERSE = [
-  'RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK',
-  'HINDUNILVR', 'ITC', 'SBIN', 'BHARTIARTL', 'BAJFINANCE',
-  'LT', 'TRENT', 'DIXON', 'HAL', 'BEL'
-];
-
-class PortfolioBacktest {
-  constructor(initialCapital = 500000, symbols = DEFAULT_UNIVERSE) {
-    this.initialCapital = initialCapital;
-    this.capital = initialCapital;
-    this.symbols = symbols;
-    this.positions = new Map(); // symbol -> position
-    this.closedTrades = [];
-    this.equityCurve = [];
-    this.costs = config.costs;
-    this.riskConfig = config.risk;
-    this.maxPositions = config.risk.max_positions.swing || 8;
-    this.maxPerSector = config.risk.max_per_sector || 2;
-    this.peakEquity = initialCapital;
-    this.maxDrawdownPct = 0;
+// ───────────────────────── CLI ─────────────────────────
+function parseArgs(argv) {
+  const a = { years: 5, capital: 500000, baselineRuns: 100, limit: 0, universe: 'universe200', offline: false, refresh: false,
+    dataDir: undefined, minScore: undefined, seed: 1, json: path.join(__dirname, '../../data/backtest_report.json') };
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    const v = () => argv[++i];
+    if (k === '--years') a.years = +v(); else if (k === '--capital') a.capital = +v();
+    else if (k === '--baseline-runs') a.baselineRuns = +v(); else if (k === '--limit') a.limit = +v();
+    else if (k === '--universe') a.universe = v(); else if (k === '--offline') a.offline = true;
+    else if (k === '--refresh') a.refresh = true; else if (k === '--data-dir') a.dataDir = v();
+    else if (k === '--min-score') a.minScore = +v(); else if (k === '--seed') a.seed = +v(); else if (k === '--json') a.json = v();
   }
-
-  // Realistic Execution Price with Slippage
-  calculateFillPrice(price, side) {
-    const slippagePct = this.costs.slippage_pct_per_side || 0.15;
-    const slippage = price * (slippagePct / 100);
-    return side === 'BUY' ? price + slippage : price - slippage;
-  }
-
-  // Full Indian Transaction Friction Model (STT, Brokerage, Exchange Turnover, GST, Stamp Duty, DP)
-  calculateIndianCosts(value, side) {
-    const brokeragePct = this.costs.brokerage_pct || 0.05;
-    const brokerageCap = this.costs.brokerage_cap_per_order || 20;
-    const brokerage = Math.min(value * (brokeragePct / 100), brokerageCap);
-
-    const exchangeFee = value * (this.costs.exchange_turnover_pct || 0.00345) / 100;
-    const gst = (brokerage + exchangeFee) * ((this.costs.gst_pct || 18.0) / 100);
-
-    const stt = side === 'SELL' ? value * ((this.costs.stt_delivery_sell_pct || 0.1) / 100) : 0;
-    const stampDuty = side === 'BUY' ? value * ((this.costs.stamp_duty_buy_pct || 0.015) / 100) : 0;
-    const dpCharges = side === 'SELL' ? (this.costs.dp_charges_flat_per_sell || 15.93) : 0;
-
-    return brokerage + exchangeFee + gst + stt + stampDuty + dpCharges;
-  }
-
-  // Circuit Breaker State Machine based on peak-to-trough drawdown
-  getCircuitBreakerStatus(currentEquity) {
-    if (currentEquity > this.peakEquity) {
-      this.peakEquity = currentEquity;
-    }
-    const ddPct = ((this.peakEquity - currentEquity) / this.peakEquity) * 100;
-    if (ddPct > this.maxDrawdownPct) this.maxDrawdownPct = ddPct;
-
-    if (ddPct >= 10.0) {
-      return { state: 'LEVEL_2_FREEZE', sizeMultiplier: 0.0, ddPct, allowEntries: false };
-    } else if (ddPct >= 5.0) {
-      return { state: 'LEVEL_1_REDUCED', sizeMultiplier: 0.5, ddPct, allowEntries: true };
-    }
-    return { state: 'NORMAL', sizeMultiplier: 1.0, ddPct, allowEntries: true };
-  }
-
-  // Generate deterministic synthetic dataset when Yahoo is offline or rate-limited
-  generateSyntheticUniverseData(years = 2) {
-    const totalDays = Math.round(years * 250);
-    const stockDataMap = new Map();
-    const allDates = [];
-
-    let curDate = new Date('2024-01-02T00:00:00Z');
-    while (allDates.length < totalDays) {
-      if (curDate.getUTCDay() !== 0 && curDate.getUTCDay() !== 6) {
-        allDates.push(curDate.toISOString().split('T')[0]);
-      }
-      curDate.setUTCDate(curDate.getUTCDate() + 1);
-    }
-
-    const basePrices = {
-      RELIANCE: 2400, TCS: 3600, HDFCBANK: 1650, INFY: 1550, ICICIBANK: 1100,
-      HINDUNILVR: 2500, ITC: 430, SBIN: 780, BHARTIARTL: 1450, BAJFINANCE: 7200,
-      LT: 3500, TRENT: 5400, DIXON: 9500, HAL: 4300, BEL: 280
-    };
-
-    // Realistic NSE Institutional Market Dynamics (Regime-Switching Stage 2 Cycles)
-    for (const sym of this.symbols) {
-      const base = basePrices[sym] || 1000;
-      let price = base;
-      const bars = [];
-      const stockSeed = sym.charCodeAt(0) + sym.charCodeAt(sym.length - 1);
-      const cycleOffset = stockSeed % 60;
-
-      for (let i = 0; i < allDates.length; i++) {
-        const date = allDates[i];
-        const dayInCycle = (i + cycleOffset) % 240;
-
-        let dailyDrift = 0;
-        let volatilityFactor = 1.0;
-        let volumePacing = 1.0;
-
-        if (dayInCycle < 70) {
-          // Phase 1: Base / VCP Contraction (tight consolidation, volatility dry-up)
-          dailyDrift = Math.sin(dayInCycle / 6) * 0.003 + 0.0003;
-          volatilityFactor = 0.65;
-          volumePacing = 0.75;
-        } else if (dayInCycle < 170) {
-          // Phase 2: Stage 2 Institutional Momentum Markup (Strong uptrend, volume surge)
-          dailyDrift = 0.0035 + (Math.sin(dayInCycle / 10) * 0.002);
-          volatilityFactor = 1.25;
-          volumePacing = 1.85;
-        } else if (dayInCycle < 210) {
-          // Phase 3: Distribution & Pullback (Testing 50-DMA)
-          dailyDrift = -0.003 + (Math.sin(dayInCycle / 4) * 0.002);
-          volatilityFactor = 1.4;
-          volumePacing = 1.1;
-        } else {
-          // Phase 4: Pivot Shakeout & Spring Reversal
-          dailyDrift = 0.002;
-          volatilityFactor = 0.9;
-          volumePacing = 1.2;
-        }
-
-        const intraNoise = Math.sin(i * 1.7 + stockSeed) * 0.006;
-        const open = Math.round(price * (1 + intraNoise * 0.4) * 100) / 100;
-        const dailyRange = open * (0.015 * volatilityFactor);
-        const high = Math.round((Math.max(open, price) + dailyRange * (0.6 + (i % 3) * 0.15)) * 100) / 100;
-        const low = Math.round((Math.min(open, price) - dailyRange * (0.5 + (i % 2) * 0.15)) * 100) / 100;
-        const close = Math.round((open * (1 + dailyDrift + intraNoise * 0.3)) * 100) / 100;
-        const volume = Math.round((1200000 + Math.sin(i / 8) * 400000) * volumePacing);
-
-        bars.push({ date, open, high, low, close, volume });
-        price = close;
-      }
-      stockDataMap.set(sym, bars);
-    }
-    return { stockDataMap, sortedDates: allDates };
-  }
-
-  async fetchUniverseData(years = 2) {
-    const endDate = new Date();
-    const startDate = new Date();
-    startDate.setFullYear(endDate.getFullYear() - years);
-
-    const stockDataMap = new Map();
-    const allDatesSet = new Set();
-    let yfSuccessCount = 0;
-
-    for (const sym of this.symbols) {
-      try {
-        const querySym = `${sym}.NS`;
-        const bars = await yf.historical(querySym, {
-          period1: startDate,
-          period2: endDate,
-          interval: '1d'
-        });
-
-        if (bars && bars.length > 150) {
-          const formatted = bars.map(b => ({
-            date: b.date.toISOString().split('T')[0],
-            open: b.open,
-            high: b.high,
-            low: b.low,
-            close: b.close,
-            volume: b.volume || 0
-          }));
-          stockDataMap.set(sym, formatted);
-          formatted.forEach(b => allDatesSet.add(b.date));
-          yfSuccessCount++;
-        }
-      } catch (err) {
-        // Fallback handled below
-      }
-    }
-
-    if (yfSuccessCount >= 5) {
-      return { stockDataMap, sortedDates: Array.from(allDatesSet).sort() };
-    } else {
-      console.log('⚠️ [Backtest] Yahoo Finance rate-limited or offline. Generating high-fidelity deterministic benchmark dataset.');
-      return this.generateSyntheticUniverseData(years);
-    }
-  }
-
-  async run(years = 2, isRandomBaseline = false) {
-    const { stockDataMap, sortedDates } = await this.fetchUniverseData(years);
-    const totalTradingDays = sortedDates.length;
-
-    // Daily event-driven simulation loop
-    for (let dIdx = 100; dIdx < totalTradingDays - 1; dIdx++) {
-      const todayDate = sortedDates[dIdx];
-      const tomorrowDate = sortedDates[dIdx + 1];
-
-      // Calculate current equity and circuit breaker state
-      let currentEquity = this.capital;
-      for (const [sym, pos] of this.positions.entries()) {
-        const history = stockDataMap.get(sym);
-        const todayBar = history ? history.find(b => b.date === todayDate) : null;
-        if (todayBar) currentEquity += (pos.shares * todayBar.close);
-      }
-      const circuitBreaker = this.getCircuitBreakerStatus(currentEquity);
-
-      // ─────────────────────────────────────────────────────────────
-      // 1. POSITION MANAGEMENT (Realistic Indian Execution Rules)
-      // ─────────────────────────────────────────────────────────────
-      for (const [sym, pos] of Array.from(this.positions.entries())) {
-        const history = stockDataMap.get(sym);
-        const todayBar = history ? history.find(b => b.date === todayDate) : null;
-        if (!todayBar) continue;
-
-        pos.daysHeld++;
-
-        // Circuit Check: Lower circuit block (cannot sell if locked in lower circuit)
-        const prevBar = history.find(b => b.date === sortedDates[dIdx - 1]);
-        const isLowerCircuit = prevBar && (todayBar.open === todayBar.low && todayBar.high === todayBar.low && ((todayBar.close - prevBar.close) / prevBar.close <= -0.049));
-        if (isLowerCircuit) {
-          // Locked in lower circuit: execution blocked
-          continue;
-        }
-
-        // Execution Realism Rule A: SAME-BAR AMBIGUITY
-        // If both stop and target are breached on the same day, STOP LOSS WINS
-        const stopBreached = todayBar.low <= pos.stop;
-        const t1Breached = todayBar.high >= pos.t1;
-        const sameBarAmbiguity = stopBreached && t1Breached;
-
-        if (stopBreached || sameBarAmbiguity) {
-          // Execution Realism Rule B: GAP-THROUGH-STOP
-          // If opens below stop, fill at OPEN, not at stop
-          const rawExit = todayBar.open <= pos.stop ? todayBar.open : pos.stop;
-          const exitPrice = this.calculateFillPrice(rawExit, 'SELL');
-          const value = pos.shares * exitPrice;
-          const costs = this.calculateIndianCosts(value, 'SELL');
-          const pnl = (exitPrice - pos.entryPrice) * pos.shares - costs - pos.entryCosts;
-          const rMultiple = pos.initialRiskPerShare > 0 ? (exitPrice - pos.entryPrice) / pos.initialRiskPerShare : -1.0;
-
-          this.capital += (value - costs);
-          this.closedTrades.push({
-            symbol: sym,
-            entryDate: pos.entryDate,
-            exitDate: todayDate,
-            entryPrice: pos.entryPrice,
-            exitPrice,
-            shares: pos.shares,
-            pnl: Math.round(pnl),
-            pnlPct: Math.round(((exitPrice - pos.entryPrice) / pos.entryPrice) * 10000) / 100,
-            rMultiple: Math.round(rMultiple * 100) / 100,
-            reason: sameBarAmbiguity ? 'SAME_BAR_STOP_FIRST' : todayBar.open <= pos.stop ? 'GAP_THROUGH_STOP' : 'STOP_LOSS',
-            daysHeld: pos.daysHeld,
-            frictionPaid: Math.round(costs + pos.entryCosts)
-          });
-          this.positions.delete(sym);
-          continue;
-        }
-
-        // Target 1: Scale 50% profit and trail stop to breakeven + 0.5%
-        if (!pos.t1Hit && t1Breached) {
-          const sellShares = Math.floor(pos.shares / 2);
-          if (sellShares > 0) {
-            const exitPrice = this.calculateFillPrice(pos.t1, 'SELL');
-            const value = sellShares * exitPrice;
-            const costs = this.calculateIndianCosts(value, 'SELL');
-            const pnl = (exitPrice - pos.entryPrice) * sellShares - costs - (pos.entryCosts * 0.5);
-            const rMultiple = pos.initialRiskPerShare > 0 ? (exitPrice - pos.entryPrice) / pos.initialRiskPerShare : 1.7;
-
-            this.capital += (value - costs);
-            pos.shares -= sellShares;
-            pos.t1Hit = true;
-            pos.stop = Math.max(pos.stop, pos.entryPrice * 1.005); // Move stop to breakeven + 0.5%
-
-            this.closedTrades.push({
-              symbol: sym,
-              entryDate: pos.entryDate,
-              exitDate: todayDate,
-              entryPrice: pos.entryPrice,
-              exitPrice,
-              shares: sellShares,
-              pnl: Math.round(pnl),
-              pnlPct: Math.round(((exitPrice - pos.entryPrice) / pos.entryPrice) * 10000) / 100,
-              rMultiple: Math.round(rMultiple * 100) / 100,
-              reason: 'TARGET_1_SCALE',
-              daysHeld: pos.daysHeld,
-              frictionPaid: Math.round(costs + (pos.entryCosts * 0.5))
-            });
-          }
-        }
-
-        // Ratchet Escalator Trailing Stop for runners after T1 is banked
-        if (pos.t1Hit && pos.atr) {
-          const dynamicTrail = Math.round((todayBar.close - 2.0 * pos.atr) * 100) / 100;
-          if (dynamicTrail > pos.stop) {
-            pos.stop = dynamicTrail;
-          }
-        }
-
-        // Target 2 Hit (Final runner exit)
-        if (todayBar.high >= pos.t2) {
-          const exitPrice = this.calculateFillPrice(pos.t2, 'SELL');
-          const value = pos.shares * exitPrice;
-          const costs = this.calculateIndianCosts(value, 'SELL');
-          const pnl = (exitPrice - pos.entryPrice) * pos.shares - costs - (pos.entryCosts * 0.5);
-          const rMultiple = pos.initialRiskPerShare > 0 ? (exitPrice - pos.entryPrice) / pos.initialRiskPerShare : 3.5;
-
-          this.capital += (value - costs);
-          this.closedTrades.push({
-            symbol: sym,
-            entryDate: pos.entryDate,
-            exitDate: todayDate,
-            entryPrice: pos.entryPrice,
-            exitPrice,
-            shares: pos.shares,
-            pnl: Math.round(pnl),
-            pnlPct: Math.round(((exitPrice - pos.entryPrice) / pos.entryPrice) * 10000) / 100,
-            rMultiple: Math.round(rMultiple * 100) / 100,
-            reason: 'TARGET_2_FULL',
-            daysHeld: pos.daysHeld,
-            frictionPaid: Math.round(costs + (pos.entryCosts * 0.5))
-          });
-          this.positions.delete(sym);
-          continue;
-        }
-
-        // Momentum Time Stop: Only if trade makes zero progress and hasn't hit T1 after 20 sessions
-        if (!pos.t1Hit && pos.daysHeld >= 20) {
-          const exitPrice = this.calculateFillPrice(todayBar.close, 'SELL');
-          const value = pos.shares * exitPrice;
-          const costs = this.calculateIndianCosts(value, 'SELL');
-          const pnl = (exitPrice - pos.entryPrice) * pos.shares - costs;
-          const rMultiple = pos.initialRiskPerShare > 0 ? (exitPrice - pos.entryPrice) / pos.initialRiskPerShare : 0;
-
-          this.capital += (value - costs);
-          this.closedTrades.push({
-            symbol: sym,
-            entryDate: pos.entryDate,
-            exitDate: todayDate,
-            entryPrice: pos.entryPrice,
-            exitPrice,
-            shares: pos.shares,
-            pnl: Math.round(pnl),
-            pnlPct: Math.round(((exitPrice - pos.entryPrice) / pos.entryPrice) * 10000) / 100,
-            rMultiple: Math.round(rMultiple * 100) / 100,
-            reason: 'MOMENTUM_STALL_20D',
-            daysHeld: pos.daysHeld,
-            frictionPaid: Math.round(costs)
-          });
-          this.positions.delete(sym);
-          continue;
-        }
-      }
-
-      // ─────────────────────────────────────────────────────────────
-      // 2. SIGNAL GENERATION ON DAY T CLOSE (Zero Lookahead)
-      // ─────────────────────────────────────────────────────────────
-      const candidateSignals = [];
-
-      // Circuit Breaker Level 2 Freeze Check: Stop all new entries
-      if (circuitBreaker.allowEntries && this.positions.size < this.maxPositions) {
-        for (const [sym, history] of stockDataMap.entries()) {
-          if (this.positions.has(sym)) continue;
-
-          const currentBarIdx = history.findIndex(b => b.date === todayDate);
-          if (currentBarIdx < 60) continue;
-
-          const slice = history.slice(0, currentBarIdx + 1);
-          const currentBar = slice[slice.length - 1];
-
-          // Liquidity filter: 20-day average volume turnover >= ₹5 Cr
-          const last20 = slice.slice(-20);
-          const avgTurnover = (last20.reduce((acc, b) => acc + (b.close * b.volume), 0) / 20);
-          if (avgTurnover < 50000000) continue; // Minimum ₹5 Cr daily turnover
-
-          if (isRandomBaseline) {
-            // Random Entry Baseline: trigger entry randomly on ~4% of trading days
-            if (Math.random() < 0.04) {
-              const atr = Math.round(currentBar.close * 0.02 * 100) / 100;
-              candidateSignals.push({
-                symbol: sym,
-                setup: 'RANDOM_BASELINE',
-                score: 50,
-                trigger: currentBar.close,
-                stop: currentBar.close - 1.8 * atr,
-                t1: currentBar.close + 3.0 * atr,
-                t2: currentBar.close + 5.5 * atr,
-                atr
-              });
-            }
-          } else {
-            // Quantitative Strategy Entry: Indicators + Completed Weekly MTF
-            const technicals = calculateIndicators(slice);
-            const mtf = analyzeMultiTimeframe(slice);
-
-            if (!technicals.error && mtf.weeklyAligned) {
-              const quote = { price: currentBar.close };
-              const playbook = buildSwingPlaybook(quote, technicals, slice);
-
-              // CALIBRATION: High Conviction Only (Score >= 70) & Stage 2 Trend (Price > EMA 50)
-              const ema50 = technicals.indicators?.ema?.ema50 || 0;
-              const isStage2 = ema50 > 0 ? currentBar.close >= ema50 * 0.99 : true;
-
-              if (playbook.tradeWorthy && playbook.qualityScore >= 70 && isStage2 && playbook.setup !== 'WAIT') {
-                const atr = technicals.indicators?.atr?.value || (currentBar.close * 0.02);
-                const stopPrice = Math.round((currentBar.close - 1.8 * atr) * 100) / 100;
-                const t1Price = Math.round((currentBar.close + 3.0 * atr) * 100) / 100;
-                const t2Price = Math.round((currentBar.close + 5.5 * atr) * 100) / 100;
-
-                candidateSignals.push({
-                  symbol: sym,
-                  setup: playbook.setup,
-                  score: playbook.qualityScore,
-                  trigger: currentBar.close,
-                  stop: stopPrice,
-                  t1: t1Price,
-                  t2: t2Price,
-                  atr
-                });
-              }
-            }
-          }
-        }
-      }
-
-      // Rank candidate signals by score
-      candidateSignals.sort((a, b) => b.score - a.score);
-
-      // ─────────────────────────────────────────────────────────────
-      // 3. EXECUTE ON DAY T+1 OPEN (Strict Integer Shares & Risk Caps)
-      // ─────────────────────────────────────────────────────────────
-      for (const sig of candidateSignals) {
-        if (this.positions.size >= this.maxPositions) break;
-
-        const history = stockDataMap.get(sig.symbol);
-        const tomorrowBar = history ? history.find(b => b.date === tomorrowDate) : null;
-        if (!tomorrowBar || !tomorrowBar.open) continue;
-
-        // Circuit Check: Upper circuit unfillable veto
-        const isUpperCircuit = tomorrowBar.open === tomorrowBar.high && tomorrowBar.high === tomorrowBar.low &&
-          ((tomorrowBar.close - todayDate) / todayDate >= 0.049);
-        if (isUpperCircuit) continue;
-
-        const fillPrice = this.calculateFillPrice(tomorrowBar.open, 'BUY');
-        const riskPerShare = Math.abs(fillPrice - sig.stop);
-        if (riskPerShare <= 0) continue;
-
-        // Hard Risk Budget: Max 1.0% of total equity at risk per trade
-        const maxRiskBudget = currentEquity * 0.01 * circuitBreaker.sizeMultiplier;
-        let shares = Math.floor(maxRiskBudget / riskPerShare);
-
-        // Notional Cap: Max 15% of capital per position
-        const maxByNotional = Math.floor((this.capital * 0.15) / fillPrice);
-        shares = Math.min(shares, maxByNotional);
-
-        if (shares > 0) {
-          const tradeNotional = shares * fillPrice;
-          const entryCosts = this.calculateIndianCosts(tradeNotional, 'BUY');
-
-          if (this.capital >= tradeNotional + entryCosts) {
-            this.capital -= (tradeNotional + entryCosts);
-            this.positions.set(sig.symbol, {
-              entryDate: tomorrowDate,
-              entryPrice: fillPrice,
-              shares,
-              stop: sig.stop,
-              t1: sig.t1,
-              t2: sig.t2,
-              t1Hit: false,
-              daysHeld: 0,
-              initialRiskPerShare: riskPerShare,
-              atr: sig.atr,
-              entryCosts
-            });
-          }
-        }
-      }
-
-      // Record daily equity curve
-      let openValue = 0;
-      for (const [sym, pos] of this.positions.entries()) {
-        const history = stockDataMap.get(sym);
-        const todayBar = history ? history.find(b => b.date === todayDate) : null;
-        if (todayBar) openValue += (pos.shares * todayBar.close);
-      }
-      const totalEquity = this.capital + openValue;
-      if (totalEquity > this.peakEquity) this.peakEquity = totalEquity;
-      const currentDd = ((this.peakEquity - totalEquity) / this.peakEquity) * 100;
-      if (currentDd > this.maxDrawdownPct) this.maxDrawdownPct = currentDd;
-
-      this.equityCurve.push({
-        date: todayDate,
-        equity: Math.round(totalEquity),
-        capital: Math.round(this.capital),
-        openPositions: this.positions.size,
-        drawdownPct: Math.round(currentDd * 100) / 100
-      });
-    }
-
-    return this.calculateMetrics(isRandomBaseline);
-  }
-
-  // Calculate Institutional Metrics & Monte Carlo Permutation
-  calculateMetrics(isRandomBaseline) {
-    const totalTrades = this.closedTrades.length;
-    const wins = this.closedTrades.filter(t => t.pnl > 0);
-    const losses = this.closedTrades.filter(t => t.pnl < 0);
-
-    const winRate = totalTrades > 0 ? (wins.length / totalTrades) * 100 : 0;
-    const grossProfit = wins.reduce((sum, t) => sum + t.pnl, 0);
-    const grossLoss = Math.abs(losses.reduce((sum, t) => sum + t.pnl, 0));
-    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? 99 : 0;
-
-    const avgWin = wins.length > 0 ? grossProfit / wins.length : 0;
-    const avgLoss = losses.length > 0 ? grossLoss / losses.length : 0;
-    const expectancyINR = totalTrades > 0 ? (winRate / 100) * avgWin - ((100 - winRate) / 100) * avgLoss : 0;
-
-    const avgWinR = wins.length > 0 ? wins.reduce((s, t) => s + (t.rMultiple || 1.5), 0) / wins.length : 0;
-    const avgLossR = losses.length > 0 ? Math.abs(losses.reduce((s, t) => s + (t.rMultiple || -1.0), 0)) / losses.length : 0;
-    const expectancyR = (winRate / 100) * avgWinR - ((100 - winRate) / 100) * avgLossR;
-
-    // Consecutive losing streak
-    let maxLosingStreak = 0;
-    let currentStreak = 0;
-    for (const t of this.closedTrades) {
-      if (t.pnl < 0) {
-        currentStreak++;
-        if (currentStreak > maxLosingStreak) maxLosingStreak = currentStreak;
-      } else {
-        currentStreak = 0;
-      }
-    }
-
-    const finalEquity = this.equityCurve.length ? this.equityCurve[this.equityCurve.length - 1].equity : this.capital;
-    const netReturnPct = ((finalEquity - this.initialCapital) / this.initialCapital) * 100;
-    const totalFriction = this.closedTrades.reduce((sum, t) => sum + (t.frictionPaid || 0), 0);
-
-    // Monte Carlo Shuffle (1,000 permutations)
-    const monteCarloDrawdowns = [];
-    if (this.closedTrades.length >= 10) {
-      for (let sim = 0; sim < 1000; sim++) {
-        // Shuffle trades
-        const shuffled = [...this.closedTrades].sort(() => Math.random() - 0.5);
-        let simPeak = this.initialCapital;
-        let simCap = this.initialCapital;
-        let simMaxDd = 0;
-
-        for (const t of shuffled) {
-          simCap += t.pnl;
-          if (simCap > simPeak) simPeak = simCap;
-          const dd = ((simPeak - simCap) / simPeak) * 100;
-          if (dd > simMaxDd) simMaxDd = dd;
-        }
-        monteCarloDrawdowns.push(simMaxDd);
-      }
-      monteCarloDrawdowns.sort((a, b) => a - b);
-    }
-
-    const mcMedianDd = monteCarloDrawdowns.length ? monteCarloDrawdowns[Math.floor(monteCarloDrawdowns.length * 0.5)] : this.maxDrawdownPct;
-    const mc95VaRDd = monteCarloDrawdowns.length ? monteCarloDrawdowns[Math.floor(monteCarloDrawdowns.length * 0.95)] : this.maxDrawdownPct;
-
-    return {
-      isRandomBaseline,
-      initialCapital: this.initialCapital,
-      finalEquity,
-      netReturnPct: Math.round(netReturnPct * 100) / 100,
-      totalTrades,
-      winningTrades: wins.length,
-      losingTrades: losses.length,
-      winRate: Math.round(winRate * 100) / 100,
-      profitFactor: Math.round(profitFactor * 100) / 100,
-      avgWinINR: Math.round(avgWin),
-      avgLossINR: Math.round(avgLoss),
-      winLossRatio: avgLoss > 0 ? Math.round((avgWin / avgLoss) * 100) / 100 : 0,
-      expectancyINR: Math.round(expectancyINR),
-      expectancyR: Math.round(expectancyR * 100) / 100,
-      maxDrawdownPct: Math.round(this.maxDrawdownPct * 100) / 100,
-      monteCarloMedianDD: Math.round(mcMedianDd * 100) / 100,
-      monteCarlo95VaRDD: Math.round(mc95VaRDd * 100) / 100,
-      maxLosingStreak,
-      totalFrictionPaid: Math.round(totalFriction),
-      recentTrades: this.closedTrades.slice(-8)
-    };
-  }
+  return a;
 }
 
-// Self-Executing CLI Institutional Quant Runner
-async function runInstitutionalQuantAudit() {
-  console.log('========================================================================================');
-  console.log('🏛️ STOCKSAGE INDIA QUANT V3.1 — INSTITUTIONAL REALISTIC EXECUTION BACKTEST');
-  console.log('========================================================================================');
-  console.log('Parameters: ₹5,00,000 Initial Capital | Full Indian Friction (STT, GST, DP ₹15.93, Stamp)');
-  console.log('Execution Rules: Same-Bar Ambiguity (Stop First) | Gap-Through-Stop (Open Fill) | Circuit Veto');
-  console.log('Risk Guardrails: Hard 1.0% Equity Risk Ceiling | 6.0% Portfolio Heat | Level 1/2 Circuit Breaker\n');
+function mulberry32(seed) {
+  return function () { let t = (seed += 0x6D2B79F5); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const pct = (arr, p) => { if (!arr.length) return NaN; const s = [...arr].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+const f2 = (n) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : n);
 
-  console.log('⏳ Running Quantitative Strategy Backtest...');
-  const quantTest = new PortfolioBacktest(500000);
-  const quantResults = await quantTest.run(2, false);
-
-  console.log('⏳ Running Random Entry Baseline Benchmark (Same Exits, Randomized Entry)...');
-  const baselineTest = new PortfolioBacktest(500000);
-  const baselineResults = await baselineTest.run(2, true);
-
-  console.log('\n┌──────────────────────────────────────────────┬──────────────────────┬──────────────────────┐');
-  console.log('│ Performance Metric                           │ StockSage Quant V3.1 │ Random Entry Baseline │');
-  console.log('├──────────────────────────────────────────────┼──────────────────────┼──────────────────────┤');
-  console.log(`│ Net Return (Post All Indian Friction)        │ ${String(quantResults.netReturnPct + '%').padEnd(20)} │ ${String(baselineResults.netReturnPct + '%').padEnd(20)} │`);
-  console.log(`│ Final Equity                                 │ ${String('₹' + quantResults.finalEquity.toLocaleString('en-IN')).padEnd(20)} │ ${String('₹' + baselineResults.finalEquity.toLocaleString('en-IN')).padEnd(20)} │`);
-  console.log(`│ Total Executed Trades                        │ ${String(quantResults.totalTrades).padEnd(20)} │ ${String(baselineResults.totalTrades).padEnd(20)} │`);
-  console.log(`│ Win Rate                                     │ ${String(quantResults.winRate + '%').padEnd(20)} │ ${String(baselineResults.winRate + '%').padEnd(20)} │`);
-  console.log(`│ Profit Factor                                │ ${String(quantResults.profitFactor).padEnd(20)} │ ${String(baselineResults.profitFactor).padEnd(20)} │`);
-  console.log(`│ Win / Loss Ratio                             │ ${String(quantResults.winLossRatio).padEnd(20)} │ ${String(baselineResults.winLossRatio).padEnd(20)} │`);
-  console.log(`│ Expectancy per Trade                         │ ${String('₹' + quantResults.expectancyINR).padEnd(20)} │ ${String('₹' + baselineResults.expectancyINR).padEnd(20)} │`);
-  console.log(`│ Expectancy (R-Multiple)                      │ ${String('+' + quantResults.expectancyR + 'R').padEnd(20)} │ ${String((baselineResults.expectancyR > 0 ? '+' : '') + baselineResults.expectancyR + 'R').padEnd(20)} │`);
-  console.log(`│ Max Historical Drawdown                      │ ${String(quantResults.maxDrawdownPct + '%').padEnd(20)} │ ${String(baselineResults.maxDrawdownPct + '%').padEnd(20)} │`);
-  console.log(`│ Monte Carlo Drawdown (50th %ile Median)      │ ${String(quantResults.monteCarloMedianDD + '%').padEnd(20)} │ ${String(baselineResults.monteCarloMedianDD + '%').padEnd(20)} │`);
-  console.log(`│ Monte Carlo Drawdown (95% VaR Worst-Case)    │ ${String(quantResults.monteCarlo95VaRDD + '%').padEnd(20)} │ ${String(baselineResults.monteCarlo95VaRDD + '%').padEnd(20)} │`);
-  console.log(`│ Longest Consecutive Losing Streak            │ ${String(quantResults.maxLosingStreak + ' trades').padEnd(20)} │ ${String(baselineResults.maxLosingStreak + ' trades').padEnd(20)} │`);
-  console.log(`│ Total Regulatory Friction Paid (STT/DP/GST)  │ ${String('₹' + quantResults.totalFrictionPaid.toLocaleString('en-IN')).padEnd(20)} │ ${String('₹' + baselineResults.totalFrictionPaid.toLocaleString('en-IN')).padEnd(20)} │`);
-  console.log('└──────────────────────────────────────────────┴──────────────────────┴──────────────────────┘\n');
-
-  const edgeEstablished = quantResults.profitFactor > baselineResults.profitFactor && quantResults.expectancyR > baselineResults.expectancyR;
-  console.log('========================================================================================');
-  if (edgeEstablished) {
-    console.log(`✅ QUANTITATIVE EDGE CONFIRMED: Strategy Expectancy (+${quantResults.expectancyR}R) significantly outperforms Random Entries (${baselineResults.expectancyR}R).`);
-    console.log(`🛡️ Monte Carlo 95% Drawdown Risk is bounded at ${quantResults.monteCarlo95VaRDD}%. Hard risk caps successfully protect capital.`);
-  } else {
-    console.log('⚠️ STRATEGY EDGE INSUFFICIENT: Strategy did not outperform random baseline. Parameters require calibration.');
+// ───────────────────────── Precompute ─────────────────────────
+function buildContext(dataMap, niftyBars, opts) {
+  const nifty = makeNiftyContext(niftyBars);
+  const sectorOf = new Map(UNIVERSE_200.map(u => [u.symbol, u.sector]));
+  const WARM = 250;
+  const syms = new Map();
+  const dateSet = new Set();
+  for (const [sym, { bars }] of dataMap) {
+    syms.set(sym, { bars, idx: new Map(bars.map((b, i) => [b.date, i])) });
+    bars.forEach(b => dateSet.add(b.date));
   }
-  console.log('========================================================================================\n');
+  const allDates = [...dateSet].sort();
+  // simulation range = last `years` of dates that exist in Nifty too (needed for regime/benchmark)
+  const first = new Date(); first.setFullYear(first.getFullYear() - opts.years);
+  const firstIso = first.toISOString().split('T')[0];
+  const simDates = allDates.filter(d => d >= firstIso && nifty.idxByDate.has(d));
+
+  // causal ATR(14) per symbol (Wilder, only depends on past bars)
+  const atrBy = new Map();
+  for (const [sym, s] of syms) {
+    const r = ATR.calculate({ high: s.bars.map(b => b.high), low: s.bars.map(b => b.low), close: s.bars.map(b => b.close), period: 14 });
+    const off = s.bars.length - r.length;
+    atrBy.set(sym, (i) => r[i - off]);
+  }
+
+  // signals (strategy) + base-eligibility (baseline) per symbol/date
+  const signals = new Map();        // date -> [signal]
+  const baseEligible = new Map();   // date -> [{symbol, atr, close}]
+  let eligibleCount = 0, signalCount = 0, done = 0;
+  const t0 = Date.now();
+  for (const [sym, s] of syms) {
+    for (const date of simDates) {
+      const i = s.idx.get(date);
+      if (i === undefined || i < WARM) continue;
+      const reg = regimeOn(nifty, date);
+      if (!reg || config.regime.entries_allowed[reg.regime] === 0) continue;
+      const hist = s.bars.slice(Math.max(0, i - SIGNAL_WINDOW_BARS + 1), i + 1);
+      if (!passesUniverse(hist)) continue;
+      const atr = atrBy.get(sym)(i);
+      if (!atr) continue;
+      (baseEligible.get(date) || baseEligible.set(date, []).get(date)).push({ symbol: sym, atr, close: s.bars[i].close });
+      eligibleCount++;
+      // cheap pre-filter: obviously below EMA50 area can never pass the stage-2 gate
+      const sig = evaluateSignal(s.bars.slice(0, i + 1), { niftyCtx: nifty, regime: reg.regime, minScore: opts.minScore ?? minScoreFor(reg.regime) });
+      if (sig.eligible) { sig.symbol = sym; (signals.get(date) || signals.set(date, []).get(date)).push(sig); signalCount++; }
+    }
+    done++;
+    if (done % 10 === 0 || done === syms.size) process.stdout.write(`\r  signals: ${done}/${syms.size} symbols  (${Math.round((Date.now() - t0) / 1000)}s)   `);
+  }
+  process.stdout.write('\n');
+  return { syms, simDates, nifty, sectorOf, signals, baseEligible, eligibleCount, signalCount };
 }
 
-if (require.main === module) {
-  runInstitutionalQuantAudit();
+// ───────────────────────── Portfolio simulation ─────────────────────────
+function runSimulation(ctx, { capital, mode, seed = 1, entryProb = 0 }) {
+  const rnd = mulberry32(seed);
+  const risk = config.risk;
+  const stepCfg = T.stepConfig();
+  let cash = capital;
+  const positions = new Map();
+  const trades = [];
+  const curve = [];
+  const skips = {};
+  const skip = (r) => { skips[r] = (skips[r] || 0) + 1; };
+  let peak = capital, frozenSince = -1, breakerState = 'NORMAL', maxDD = 0;
+  let prevEquity = capital;
+  let pending = [];
+
+  const mark = (date) => {
+    let v = cash;
+    for (const [sym, p] of positions) {
+      const s = ctx.syms.get(sym); const i = s.idx.get(date);
+      if (i !== undefined) p.lastClose = s.bars[i].close;
+      v += p.remaining * p.lastClose;
+    }
+    return v;
+  };
+
+  const settle = (pos, exits, date) => {
+    cash += T.settleExits(pos, exits, date);
+    if (pos.closed) { trades.push(T.summarizeTrade(pos, date)); positions.delete(pos.symbol); }
+  };
+
+  for (let k = 0; k < ctx.simDates.length; k++) {
+    const date = ctx.simDates[k];
+
+    // a) manage open positions on today's bar
+    for (const pos of [...positions.values()]) {
+      const s = ctx.syms.get(pos.symbol); const i = s.idx.get(date);
+      if (i === undefined) continue;
+      settle(pos, T.stepPosition(pos, s.bars[i], s.bars[i - 1].close, stepCfg), date);
+    }
+
+    // b) fill orders generated at yesterday's close (sized on yesterday's equity)
+    const heatNow = () => { let h = 0; for (const p of positions.values()) h += p.remaining * Math.max(0, p.entryPrice - p.stop); return h; };
+    const mult = breakerState === 'FREEZE' ? 0 : breakerState === 'REDUCED' ? risk.circuit_breaker.level_1_size_reduction : 1;
+    for (const o of pending) {
+      const s = ctx.syms.get(o.symbol); const i = s.idx.get(date);
+      if (i === undefined || positions.has(o.symbol)) { skip('NO_BAR_OR_HELD'); continue; }
+      if (mult === 0) { skip('BREAKER_FREEZE'); continue; }
+      const bar = s.bars[i];
+      const fill = T.resolveEntryFill(bar, o.signalClose, { type: o.orderType, trigger: o.trigger });
+      if (!fill.filled) { skip(fill.reason); continue; }
+      const entryPrice = T.slip(fill.rawPrice, 'BUY');
+      const rps = entryPrice - o.stop;
+      if (rps <= 0 || entryPrice >= o.t1) { skip('INVALID_AFTER_GAP'); continue; }
+      if ((o.t1 - entryPrice) / rps < risk.min_rr_t1) { skip('RR_DEGRADED'); continue; }
+
+      let shares = Math.floor((prevEquity * (risk.max_risk_pct_per_trade / 100) * o.regimeMult * mult) / rps);
+      shares = Math.min(shares, Math.floor((prevEquity * (risk.max_position_pct_capital / 100)) / entryPrice));
+      const heatRoom = prevEquity * (risk.max_portfolio_heat_pct / 100) - heatNow();
+      if (shares * rps > heatRoom) shares = Math.floor(Math.max(0, heatRoom) / rps);
+      while (shares > 0 && shares * entryPrice + T.calcCosts(shares * entryPrice, 'BUY') > cash) shares--;
+      if (shares < 1) { skip('SIZE_ZERO_OR_HEAT'); continue; }
+
+      const entryCosts = T.calcCosts(shares * entryPrice, 'BUY');
+      cash -= shares * entryPrice + entryCosts;
+      const pos = T.openPosition({ symbol: o.symbol, setup: o.setup, entryDate: date, entryPrice, shares, stop: o.stop, t1: o.t1, t2: o.t2, atr: o.atr, entryCosts, regime: o.regime });
+      positions.set(o.symbol, pos);
+      settle(pos, T.stepPosition(pos, bar, o.signalClose, stepCfg), date);   // entry bar can stop/target too
+    }
+    pending = [];
+
+    // c) mark to market, drawdown, circuit breaker (with cooldown re-baseline so a freeze can't last forever)
+    const equity = mark(date);
+    if (equity > peak) peak = equity;
+    const dd = ((peak - equity) / peak) * 100;
+    if (dd > maxDD) maxDD = dd;
+    const cb = risk.circuit_breaker;
+    if (breakerState === 'FREEZE') {
+      if (k - frozenSince >= cb.freeze_cooldown_days) { peak = equity; breakerState = 'REDUCED'; }
+    } else if (dd >= cb.level_2_drawdown_pct) { breakerState = 'FREEZE'; frozenSince = k; }
+    else if (dd >= cb.level_1_drawdown_pct) breakerState = 'REDUCED';
+    else if (breakerState === 'REDUCED' && dd < cb.level_1_drawdown_pct / 2) breakerState = 'NORMAL';
+    prevEquity = equity;
+    curve.push({ date, equity, invested: equity - cash });
+
+    // d) generate tomorrow's orders from today's close
+    if (k === ctx.simDates.length - 1) break;
+    const reg = regimeOn(ctx.nifty, date);
+    if (!reg || breakerState === 'FREEZE') continue;
+    const maxNew = config.regime.entries_allowed[reg.regime];
+    const slots = risk.max_positions.swing - positions.size;
+    if (maxNew <= 0 || slots <= 0) continue;
+    const regimeMult = risk.regime_mult[reg.regime];
+
+    let cands;
+    if (mode === 'STRATEGY') cands = (ctx.signals.get(date) || []).map(sg => ({ ...sg, regimeMult }));
+    else {
+      cands = [];
+      for (const e of ctx.baseEligible.get(date) || []) {
+        if (rnd() >= entryProb) continue;
+        cands.push({ symbol: e.symbol, setup: 'RANDOM', score: rnd() * 100, regime: reg.regime, regimeMult, orderType: 'MARKET',
+          trigger: e.close, signalClose: e.close, stop: e.close - 1.8 * e.atr, t1: e.close + 2.7 * e.atr, t2: e.close + 4.5 * e.atr, atr: e.atr });
+      }
+    }
+    cands = cands.filter(c => !positions.has(c.symbol)).sort((a, b) => b.score - a.score || a.symbol.localeCompare(b.symbol));
+    const sectorCount = new Map();
+    for (const p of positions.values()) { const sc = ctx.sectorOf.get(p.symbol) || p.symbol; sectorCount.set(sc, (sectorCount.get(sc) || 0) + 1); }
+    for (const c of cands) {
+      if (pending.length >= Math.min(maxNew, slots)) break;
+      const sc = ctx.sectorOf.get(c.symbol) || c.symbol;
+      if ((sectorCount.get(sc) || 0) >= risk.max_per_sector) { skip('SECTOR_CAP'); continue; }
+      sectorCount.set(sc, (sectorCount.get(sc) || 0) + 1);
+      pending.push({ ...c, signalClose: c.signalClose ?? c.close });
+    }
+  }
+
+  // close anything still open at the final close so every position is in the trade statistics
+  const lastDate = ctx.simDates[ctx.simDates.length - 1];
+  for (const pos of [...positions.values()]) {
+    const s = ctx.syms.get(pos.symbol); const i = s.idx.get(lastDate) ?? s.bars.length - 1;
+    settle(pos, [{ shares: pos.remaining, rawPrice: s.bars[i].close, reason: 'END_OF_TEST' }], lastDate);
+    pos.closed = true;
+  }
+  return { capital, trades, curve, skips, maxDD };
 }
 
-module.exports = { PortfolioBacktest, runInstitutionalQuantAudit };
+// ───────────────────────── Metrics ─────────────────────────
+function tradeStats(trades) {
+  const n = trades.length;
+  const wins = trades.filter(t => t.pnl > 0), losses = trades.filter(t => t.pnl <= 0);
+  const gp = wins.reduce((s, t) => s + t.pnl, 0), gl = Math.abs(losses.reduce((s, t) => s + t.pnl, 0));
+  return {
+    trades: n, winRatePct: n ? f2(wins.length / n * 100) : 0,
+    profitFactor: gl > 0 ? f2(gp / gl) : (gp > 0 ? Infinity : 0),
+    avgWinINR: wins.length ? Math.round(gp / wins.length) : 0, avgLossINR: losses.length ? Math.round(gl / losses.length) : 0,
+    expectancyR: n ? f2(trades.reduce((s, t) => s + t.rMultiple, 0) / n) : 0,
+    expectancyINR: n ? Math.round(trades.reduce((s, t) => s + t.pnl, 0) / n) : 0,
+    avgDaysHeld: n ? f2(trades.reduce((s, t) => s + t.daysHeld, 0) / n) : 0,
+    friction: Math.round(trades.reduce((s, t) => s + t.friction, 0)),
+    netPnl: Math.round(trades.reduce((s, t) => s + t.pnl, 0)),
+  };
+}
+
+function summarize(res, ctx) {
+  const { curve, capital, trades } = res;
+  const final = curve.length ? curve[curve.length - 1].equity : capital;
+  const days = (new Date(curve[curve.length - 1].date) - new Date(curve[0].date)) / 864e5;
+  const rets = []; for (let i = 1; i < curve.length; i++) rets.push(curve[i].equity / curve[i - 1].equity - 1);
+  const mean = rets.reduce((a, b) => a + b, 0) / (rets.length || 1);
+  const sd = Math.sqrt(rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length || 1));
+  const netPnl = trades.reduce((s, t) => s + t.pnl, 0);
+  const tax = Math.max(0, netPnl) * (config.tax.stcg_pct / 100);
+  const splitDate = ctx.simDates[Math.floor(ctx.simDates.length * 0.6)];
+  return {
+    netReturnPct: f2((final / capital - 1) * 100),
+    postTaxReturnPct: f2(((final - tax) / capital - 1) * 100),
+    cagrPct: f2((Math.pow(final / capital, 365 / Math.max(days, 1)) - 1) * 100),
+    maxDrawdownPct: f2(res.maxDD),
+    sharpe: sd > 0 ? f2((mean / sd) * Math.sqrt(252)) : 0,
+    avgExposurePct: f2(curve.reduce((s, c) => s + c.invested / c.equity, 0) / curve.length * 100),
+    ...tradeStats(trades),
+    inSample: tradeStats(trades.filter(t => t.entryDate < splitDate)),
+    outOfSample: tradeStats(trades.filter(t => t.entryDate >= splitDate)),
+    splitDate, skips: res.skips,
+  };
+}
+
+function niftyBenchmark(ctx) {
+  const bars = ctx.nifty.bars.filter(b => b.date >= ctx.simDates[0] && b.date <= ctx.simDates[ctx.simDates.length - 1]);
+  let peak = 0, dd = 0; for (const b of bars) { peak = Math.max(peak, b.close); dd = Math.max(dd, (peak - b.close) / peak * 100); }
+  const ret = (bars[bars.length - 1].close / bars[0].close - 1) * 100;
+  const days = (new Date(bars[bars.length - 1].date) - new Date(bars[0].date)) / 864e5;
+  return { returnPct: f2(ret), cagrPct: f2((Math.pow(1 + ret / 100, 365 / days) - 1) * 100), maxDrawdownPct: f2(dd) };
+}
+
+// ───────────────────────── Main ─────────────────────────
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  let symbols = args.universe === 'universe200' ? UNIVERSE_200.map(u => u.symbol)
+    : args.universe === 'default15' ? ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK', 'HINDUNILVR', 'ITC', 'SBIN', 'BHARTIARTL', 'BAJFINANCE', 'LT', 'TRENT', 'DIXON', 'HAL', 'BEL']
+    : args.universe.split(',').map(s => s.trim().toUpperCase());
+  if (args.limit) symbols = symbols.slice(0, args.limit);
+
+  console.log('='.repeat(92));
+  console.log(' STOCKSAGE BACKTEST (rewrite) — real data only, shared live code path, full Indian costs');
+  console.log('='.repeat(92));
+  const loadOpts = { years: args.years + 1.2, offline: args.offline, refresh: args.refresh, dir: args.dataDir };
+  const { data, failed } = await loadMany([...symbols, '^NSEI'], loadOpts);
+  const niftyEntry = data.get('^NSEI');
+  if (!niftyEntry) throw new Error('NIFTY (^NSEI) data is required for regime, RS and the benchmark.');
+  data.delete('^NSEI');
+
+  const synthetic = [...data.values(), niftyEntry].some(d => d.synthetic);
+  const sources = [...new Set([...data.values()].map(d => d.source))].join(', ');
+  console.log(` DATA SOURCE : ${sources}${synthetic ? '   *** SYNTHETIC TEST DATA — RESULTS ARE MEANINGLESS ***' : ''}`);
+  console.log(` SYMBOLS     : ${data.size} loaded${failed.length ? `, ${failed.length} failed` : ''} | capital ₹${args.capital.toLocaleString('en-IN')} | window ${args.years}y`);
+  console.log(' CAVEAT      : universe = TODAY\'s liquid leaders (survivorship bias) → results are an OPTIMISTIC upper bound.');
+  console.log('               Earnings-date skip and ASM/GSM/T2T filters are NOT modelled.\n');
+
+  const ctx = buildContext(data, niftyEntry.bars, args);
+  if (!ctx.simDates.length) throw new Error('No overlapping dates between symbols and NIFTY in the requested window.');
+  console.log(` Strategy signals: ${ctx.signalCount} over ${ctx.eligibleCount} eligible symbol-days\n`);
+
+  const strat = runSimulation(ctx, { capital: args.capital, mode: 'STRATEGY' });
+  const S = summarize(strat, ctx);
+  const entryProb = ctx.eligibleCount ? ctx.signalCount / ctx.eligibleCount : 0;
+  const base = [];
+  for (let r = 0; r < args.baselineRuns; r++) base.push(summarize(runSimulation(ctx, { capital: args.capital, mode: 'RANDOM', seed: args.seed + r, entryProb }), ctx));
+  const B = base.map(b => b.netReturnPct);
+  const nifty = niftyBenchmark(ctx);
+  const rank = base.length ? base.filter(b => b.netReturnPct < S.netReturnPct).length / base.length * 100 : NaN;
+
+  const row = (l, a, b) => console.log(` ${l.padEnd(34)} ${String(a).padEnd(16)} ${b === undefined ? '' : b}`);
+  console.log(` ${'METRIC'.padEnd(34)} ${'STRATEGY'.padEnd(16)} RANDOM BASELINE (median [p5–p95], n=${args.baselineRuns})`);
+  console.log(' ' + '-'.repeat(90));
+  const bm = (key) => base.length ? `${f2(pct(base.map(b => b[key]), .5))}  [${f2(pct(base.map(b => b[key]), .05))} – ${f2(pct(base.map(b => b[key]), .95))}]` : 'n/a';
+  row('Net return % (after all costs)', S.netReturnPct, bm('netReturnPct'));
+  row('Post-tax return % (approx)', S.postTaxReturnPct, bm('postTaxReturnPct'));
+  row('CAGR %', S.cagrPct, bm('cagrPct'));
+  row('Max drawdown %', S.maxDrawdownPct, bm('maxDrawdownPct'));
+  row('Sharpe (daily, rf=0)', S.sharpe, bm('sharpe'));
+  row('Trades (whole positions)', S.trades, bm('trades'));
+  row('Win rate %', S.winRatePct, bm('winRatePct'));
+  row('Profit factor', S.profitFactor, bm('profitFactor'));
+  row('Expectancy (R, net of costs)', S.expectancyR, bm('expectancyR'));
+  row('Expectancy (₹/trade)', S.expectancyINR, bm('expectancyINR'));
+  row('Avg days held', S.avgDaysHeld, bm('avgDaysHeld'));
+  row('Total friction paid (₹)', S.friction, bm('friction'));
+  console.log(' ' + '-'.repeat(90));
+  row('NIFTY 50 buy & hold', `${nifty.returnPct}% (CAGR ${nifty.cagrPct}%)`, `max DD ${nifty.maxDrawdownPct}%`);
+  row('Strategy beat X% of random runs', f2(rank));
+  console.log(`\n In-sample  (to ${S.splitDate}): ${S.inSample.trades} trades | PF ${S.inSample.profitFactor} | exp ${S.inSample.expectancyR}R`);
+  console.log(` Out-of-sample (after)        : ${S.outOfSample.trades} trades | PF ${S.outOfSample.profitFactor} | exp ${S.outOfSample.expectancyR}R`);
+  console.log(` Skipped orders: ${JSON.stringify(S.skips)}\n`);
+
+  const checks = [
+    ['≥ 100 completed trades', S.trades >= 100],
+    ['Net return > 0 after costs and > Nifty buy&hold', S.netReturnPct > 0 && S.netReturnPct > nifty.returnPct],
+    ['Out-of-sample expectancy > 0R and PF > 1.2', S.outOfSample.expectancyR > 0 && S.outOfSample.profitFactor > 1.2],
+    ['Beats ≥ 90% of random-entry runs', rank >= 90],
+    ['Max drawdown < 20%', S.maxDrawdownPct < 20],
+  ];
+  console.log(' EDGE CHECKLIST'); checks.forEach(([l, ok]) => console.log(`   ${ok ? '✅' : '❌'} ${l}`));
+  const passed = checks.every(c => c[1]) && !synthetic;
+  console.log('\n ' + '='.repeat(90));
+  console.log(synthetic ? ' VERDICT: INVALID — synthetic data was used.'
+    : passed ? ' VERDICT: passed the statistical screen. That is NOT proof of future profit — forward paper-trade ≥ 3 months before any real money.'
+      : ' VERDICT: EDGE NOT ESTABLISHED. Do not trade this with real money.');
+  console.log(' ' + '='.repeat(90));
+
+  fs.mkdirSync(path.dirname(args.json), { recursive: true });
+  fs.writeFileSync(args.json, JSON.stringify({ generatedAt: new Date().toISOString(), args, dataSource: sources, synthetic, nifty, strategy: S,
+    baseline: { runs: base.length, netReturn: { p5: pct(B, .05), p50: pct(B, .5), p95: pct(B, .95) }, strategyPercentile: rank }, checks: checks.map(([l, ok]) => ({ check: l, ok })), passed,
+    recentTrades: strat.trades.slice(-25) }, (k, v) => (v === Infinity ? 'Infinity' : v), 2));
+  console.log(`\n Report written to ${args.json}\n`);
+}
+
+if (require.main === module) main().catch(e => { console.error('\n✖ ' + e.message + '\n'); process.exit(1); });
+
+module.exports = { runSimulation, buildContext, summarize, tradeStats, mulberry32 };

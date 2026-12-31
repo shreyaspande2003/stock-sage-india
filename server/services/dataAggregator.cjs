@@ -38,7 +38,7 @@ async function aggregateStockData(symbol, options = {}) {
   }
 
   const rsData = await calculateRelativeStrength(hist6m).catch(() => ({ rsScore: 0.5, rsRating: 50 }));
-  const technicals = calculateIndicators(hist6m);
+  const technicals = calculateIndicators(hist6m, { rsScore: rsData.rsScore });
   if (technicals.v2ScoreData?.components) {
     technicals.v2ScoreData.components.rs = rsData.rsScore;
   }

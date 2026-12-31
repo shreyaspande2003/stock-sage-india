@@ -22,16 +22,11 @@ async function scoreSymbol(item, marketRegime = null) {
 
   const [quote, historical] = await Promise.all([
     yahooFinance.getQuote(symbol),
-    yahooFinance.getHistorical(symbol, '6mo', '1d'),
+    yahooFinance.getHistorical(symbol, '1y', '1d'),
   ]);
 
   const rs = await calculateRelativeStrength(historical).catch(() => ({ rsScore: 0.5, rsRating: 50 }));
-  const technicals = calculateIndicators(historical);
-  
-  // If technicals was computed without RS, inject RS into v2ScoreData
-  if (technicals.v2ScoreData?.components) {
-    technicals.v2ScoreData.components.rs = rs.rsScore;
-  }
+  const technicals = calculateIndicators(historical, { rsScore: rs.rsScore });
 
   const playbook = buildSwingPlaybook(quote, technicals, historical, marketRegime?.regime);
 

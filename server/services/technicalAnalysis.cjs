@@ -1,7 +1,9 @@
 // Technical Analysis service — calculates key trading indicators from OHLCV data
 const { RSI, MACD, EMA, SMA, BollingerBands, ADX, StochasticRSI, ATR, ROC, VWAP } = require('technicalindicators');
 
-function calculateIndicators(ohlcv) {
+// opts.rsScore (0..1): relative-strength vs benchmark. Previously RS was injected AFTER scoring (display only),
+// so the 20-point RS factor was always a constant 0.5. Pass it in so it actually drives the score.
+function calculateIndicators(ohlcv, opts = {}) {
   if (!ohlcv || ohlcv.length < 30) {
     return { error: 'Insufficient data for technical analysis (need at least 30 data points)' };
   }
@@ -98,6 +100,7 @@ function calculateIndicators(ohlcv) {
   const v2ScorePayload = {
     ema: { ema21: last(ema21), ema50: last(ema50), ema200: last(ema200) },
     ema50Slope5,
+    rsScore: opts.rsScore,
     adx: { pdi: currentADX?.pdi, mdi: currentADX?.mdi, adx: currentADX?.adx },
     rsi: { value: currentRSI },
     macd: { histogram: currentMACD?.histogram },

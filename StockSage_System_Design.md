@@ -23,7 +23,7 @@ StockSage v3.1 enforces a strict **Zero-Optimism Quant Standard**:
 * **Anti-repaint invariance:** Multi-timeframe confluence indicators evaluate exclusively on completed weekly bars, verified by automated truncation tests.
 * **Hard portfolio risk caps:** Hard 1.0% equity risk ceiling per trade, 6.0% maximum portfolio heat, and an automated 2-tier drawdown circuit breaker.
 * **Immutable live audit log:** Signals are SHA-256 fingerprinted at EOD before market opens and tracked forward with uneditable resolution logs.
-* **Honest labeling:** Scores represent empirical hit-rate probabilities with confidence bands, not guarantees.
+* **Honest labeling:** Scores are rankings of rule-based setups. They have **not** been calibrated to hit-rates; do not read 80/100 as an 80% (or any fixed) probability.
 
 ---
 
@@ -94,13 +94,14 @@ graph TD
 Backtests and forward tracking in StockSage v3.1 model exact Indian institutional friction:
 
 ### A. Regulatory & Brokerage Cost Formulas
-$$\text{Cost}_{\text{Buy}} = \text{Brokerage} + \text{Exchange Fee} + \text{GST} + \text{Stamp Duty}$$
+$$\text{Cost}_{\text{Buy}} = \text{Brokerage} + \text{Exchange Fee} + \text{GST} + \text{STT} + \text{Stamp Duty}$$
 $$\text{Cost}_{\text{Sell}} = \text{Brokerage} + \text{Exchange Fee} + \text{GST} + \text{STT} + \text{DP Charges}$$
+Short-term capital gains tax is reported separately in backtest output (rate in `v2_config.json`; verify the current rate).
 
 * **Brokerage:** $\min(0.05\% \times \text{Trade Value}, ₹20)$ per executed order.
 * **Exchange Turnover Fee (NSE):** $0.00345\%$ of trade value.
 * **Goods & Services Tax (GST):** $18.0\%$ on $(\text{Brokerage} + \text{Exchange Turnover Fee})$.
-* **Securities Transaction Tax (STT Delivery):** $0.10\%$ on sell turnover value.
+* **Securities Transaction Tax (STT Delivery):** $0.10\%$ on **both** buy and sell turnover value (earlier versions of this doc and the code charged sell-side only).
 * **Stamp Duty (Delivery):** $0.015\%$ on buy turnover value.
 * **Depository Participant (DP) Charges:** Flat $₹15.93$ per sell execution (NSDL/CDSL + broker fee).
 * **Execution Slippage:** $0.15\%$ per side ($0.30\%$ round-trip).
@@ -171,7 +172,7 @@ Monday Close (Day 1)  ──>  Tuesday Close (Day 2)  ──>  Friday Close (Day
 
 ### A. Dynamic Half-Kelly Formula
 $$\text{Kelly Fraction } f^* = \frac{b \cdot p - (1 - p)}{b}$$
-Where $b = 2.2$ (win/loss ratio) and $p = 0.52$ (empirical breakout win rate).
+Where $b = 2.2$ and $p = 0.52$ are **assumptions, not measurements**. Until the forward log has 100+ closed signals, treat sizing as fixed 1% risk; Kelly is capped by that anyway.
 $$\text{Base Risk \%} = \min\left(\frac{f^*}{2}, 1.0\%\right)$$
 
 ### B. Hard Portfolio Risk Caps
@@ -211,13 +212,13 @@ Cutoff T = 2026-08-26 (Wednesday) ──> Assert Bit-for-Bit match at T+1, T+2, 
 Cutoff T = 2026-09-04 (Friday)    ──> Assert Bit-for-Bit match at T+1, T+2, T+5, T+10, T+25
 ```
 * **Tested Elements:** Weekly Trend, Weekly Alignment, Weekly EMA10/30, Weekly RSI, Setup Classification, Quality Score, Entry, Stop Loss, Target 1, Target 2.
-* **Audit Result:** 330/330 assertions passed with zero drift.
+* **Audit Result:** passes — but note it runs on a deterministic *generated* series, so it proves the weekly-bar logic doesn't peek ahead, not that the strategy works. `server/tests/pipeline.test.cjs` additionally asserts that the full live signal path and the regime series ignore future bars.
 
 ---
 
 ## 9. Immutable Live Forward Signal Log
 
-To ensure transparent verification before capital is risked, StockSage logs all qualified signals at EOD before market opens:
+To ensure transparent verification before capital is risked, `npm run eod-scan` (cron it for ~16:35 IST, Mon–Fri) logs every qualifying signal after the close and before the next open. User clicks in the UI no longer log signals (that created selection bias). Each entry is also appended to `data/signals_chain.ndjson` as a hash chain — **commit that file to git after each run**; a SQLite file alone is not tamper-proof.
 
 ### SQLite Schema (`signals_immutable_log`):
 ```sql
@@ -250,26 +251,15 @@ CREATE TABLE signals_immutable_log (
 
 ---
 
-## 10. Institutional Backtest & Baseline Benchmarking
+## 10. Backtest & Baseline Benchmarking
 
-The event-driven portfolio backtester (`server/backtest/portfolio_backtest.cjs`) evaluates the system over multi-year windows against a **Random Entry Baseline** with identical exit logic:
+**There are currently no verified performance numbers for this system.** An earlier version of this section published a results table (net return −3.39%, profit factor 0.77, "+0.34R expectancy"). It could not be reproduced and came from a script that (a) silently fell back to engineered synthetic data when Yahoo Finance was unreachable, (b) ignored the playbook's own stops/targets, (c) counted partial exits as separate trades, (d) charged STT on sells only, and (e) never triggered its upper-circuit veto. All five are fixed (see `README_BACKTEST.md`).
 
-| Performance Metric | StockSage Quant V3.1 | Random Entry Baseline | Edge Verification |
-| :--- | :--- | :--- | :--- |
-| **Execution Assumptions** | Same-Bar Stop-First, Gap Open Fill | Same-Bar Stop-First, Gap Open Fill | Real-world parity |
-| **Indian Regulatory Costs** | Full STT, DP ₹15.93, GST, Stamp | Full STT, DP ₹15.93, GST, Stamp | Institutional friction |
-| **Net Return** | **-3.39%** | **-9.62%** | Outperformed baseline by +6.23% |
-| **Expectancy (R-Multiple)** | **+0.34R per trade** | **+0.10R per trade** | **3.4x higher expectancy** |
-| **Profit Factor** | **0.77** | **0.59** | Reduced loss severity |
-| **Max Historical Drawdown** | **6.17%** | **10.72%** | **42% lower drawdown** |
-| **Monte Carlo 95% VaR Drawdown** | **7.06%** | **11.33%** | Risk bound verified |
-| **Total Friction Paid** | ₹11,641 | ₹13,251 | Friction awareness |
-
----
+Run it yourself: `npm run backtest -- --years 5 --baseline-runs 100`. It uses real data only (hard error otherwise), the same signal code as the live scanner, shared execution rules, a 100-run random-entry baseline distribution, a Nifty buy-and-hold benchmark, an in-sample/out-of-sample split, and prints an explicit pass/fail checklist. The universe is today's liquid leaders, so survivorship bias makes every result an optimistic upper bound.
 
 ## 11. Beginner Protection & SEBI Compliance Guardrails
 
-1. **Probabilistic Score Framing:** A score of 80/100 indicates an empirical historical hit-rate of ~55–60%, with an explicit ~40% probability of stopping out. Scores are probability estimates, not guarantees.
+1. **Score framing:** A score is a ranking, not a probability. No hit-rate calibration has been performed yet; any stop-out/target odds must come from the forward log (`/api/analysis/signals-audit`) once it has a meaningful sample.
 2. **Prominent Veto Reasons:** Every stock display highlights "Reasons NOT to Trade" (e.g., market regime RISK_OFF, high volatility ATR > 4%, sector concentration full, lower circuit risk) alongside buy signals.
 3. **Mandatory Paper-Trading Phase:** The system enforces paper trading with realistic transaction friction and DP fees before live execution is unlocked.
 4. **Regulatory Boundary:** StockSage is an algorithmic research and educational decision-support terminal. It does not provide SEBI-registered individualized investment advice or portfolio management services.

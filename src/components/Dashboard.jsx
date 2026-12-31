@@ -905,7 +905,9 @@ export default function Dashboard({ onAnalyze, settings, isAIReady, setIsAIReady
                 <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#ffffff', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                   <span>⚡ Quant Engine Edge</span>
                 </h3>
-                <span className="badge badge-strong-buy" style={{ fontSize: '0.65rem' }}>VERIFIED</span>
+                <span className={`badge ${backtestStats.synthetic ? 'badge-sell' : backtestStats.passed ? 'badge-strong-buy' : 'badge-hold'}`} style={{ fontSize: '0.65rem' }}>
+                  {backtestStats.synthetic ? 'SYNTHETIC DATA' : backtestStats.passed ? 'PASSED SCREEN' : 'UNPROVEN'}
+                </span>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.6rem', marginBottom: '0.75rem' }}>
                 <div style={{ background: 'rgba(0, 0, 0, 0.3)', padding: '0.6rem', borderRadius: 'var(--radius-sm)', border: '1px solid rgba(255,255,255,0.04)' }}>
@@ -921,12 +923,12 @@ export default function Dashboard({ onAnalyze, settings, isAIReady, setIsAIReady
                   <div className="font-mono" style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--color-sell)' }}>{backtestStats.maxDrawdownPct}%</div>
                 </div>
                 <div style={{ background: 'rgba(0, 0, 0, 0.3)', padding: '0.6rem', borderRadius: 'var(--radius-sm)', border: '1px solid rgba(255,255,255,0.04)' }}>
-                  <div className="text-xs text-muted">Verified Trades</div>
+                  <div className="text-xs text-muted">Backtest Trades</div>
                   <div className="font-mono" style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--accent-cyan)' }}>{backtestStats.totalTrades}</div>
                 </div>
               </div>
               <p className="text-xs text-muted" style={{ margin: 0, fontSize: '0.7rem' }}>
-                Event-driven execution modeling 0.15% slippage, delivery STT (0.1%), and ATR stops.
+                Net {backtestStats.netReturnPct}% vs Nifty buy&hold {backtestStats.niftyReturnPct}% (out-of-sample expectancy {backtestStats.outOfSample?.expectancyR}R). Past test, not a promise. Data: {backtestStats.dataSource}. Run {String(backtestStats.generatedAt || '').slice(0, 10)}.
               </p>
             </div>
           )}

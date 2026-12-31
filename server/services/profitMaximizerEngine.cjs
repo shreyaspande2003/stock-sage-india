@@ -18,7 +18,7 @@ function calculateDynamicPositionSize(params) {
     capital = 100000,
     entryPrice,
     stopLoss,
-    winRate = 0.52,          // Empirical backtested edge
+    winRate = 0.52,          // ASSUMPTION, not a measurement. Replace with forward-test results (npm run eod-scan log) once 100+ trades are closed.
     avgWinLoss = 2.2,        // Win / loss ratio
     atr,
     quantScore = 50,
@@ -641,7 +641,7 @@ function generateProfitTips(score, mtf, position, pyramid) {
     tips.push({
       icon: '🎯',
       title: 'Maximum Firepower',
-      tip: 'Weekly + Daily alignment confirmed. This is the highest-probability setup. Deploy full position size and activate pyramid plan.'
+      tip: 'Weekly + Daily alignment confirmed. Alignment is a filter, not a guarantee. Size by the 1% risk rule; do not add risk because a setup looks strong.'
     });
   }
 

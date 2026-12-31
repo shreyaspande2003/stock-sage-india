@@ -7,11 +7,18 @@ const { getMarketNews } = require('../services/newsService.cjs');
 const cache = require('../utils/cache.cjs');
 
 // Initialize AI with API key
+const SYMBOL_RE = /^[A-Za-z0-9&.^-]{1,20}$/;
+const badSymbol = (sym) => typeof sym !== 'string' || !SYMBOL_RE.test(sym.trim());
+
 router.post('/init', (req, res) => {
   try {
+    // A server-wide singleton key must not be overwritable by any caller. Set GEMINI_API_KEY / OPENROUTER_API_KEY in .env instead.
+    if (process.env.ALLOW_RUNTIME_API_KEY !== 'true') {
+      return res.status(403).json({ error: 'Runtime API-key changes are disabled. Set the key in .env (or ALLOW_RUNTIME_API_KEY=true for local use only).' });
+    }
     const { apiKey, useProModel } = req.body;
     if (!apiKey) {
-      return res.status(400).json({ error: 'OpenRouter API key is required' });
+      return res.status(400).json({ error: 'An OpenRouter or Google Gemini API key is required' });
     }
     initializeAI(apiKey);
     if (useProModel !== undefined) {
@@ -34,6 +41,7 @@ router.post('/data', async (req, res) => {
   try {
     const { symbol, newsApiKey } = req.body;
     if (!symbol) return res.status(400).json({ error: 'Stock symbol is required' });
+    if (badSymbol(symbol)) return res.status(400).json({ error: 'Invalid stock symbol' });
     
     console.log(`[Analysis] Fetching market data for ${symbol}...`);
     const stockData = await aggregateStockData(symbol, { newsApiKey });
@@ -66,6 +74,7 @@ router.post('/analyze', async (req, res) => {
     if (!symbol) {
       return res.status(400).json({ error: 'Stock symbol is required' });
     }
+    if (badSymbol(symbol)) return res.status(400).json({ error: 'Invalid stock symbol' });
 
     // Check cache for full analysis
     const cacheKey = `fullAnalysis:${symbol.toUpperCase()}`;
@@ -83,27 +92,9 @@ router.post('/analyze', async (req, res) => {
     // Step 2: Run through expert pipeline (uses AI if key set, else high-accuracy deterministic synthesis)
     const expertAnalysis = await runExpertPipeline(stockData);
 
-    // Step 3: Register qualified institutional setup in immutable live audit log
-    let signalAudit = null;
-    if (stockData.swingPlaybook?.tradeWorthy && (stockData.quantConsensus?.score || 0) >= 65) {
-      try {
-        const { logSignal } = require('../db/signalLogger.cjs');
-        signalAudit = logSignal({
-          symbol,
-          signalDate: new Date().toISOString().split('T')[0],
-          setup: stockData.swingPlaybook.setup,
-          score: stockData.quantConsensus.score,
-          entryPrice: stockData.swingPlaybook.levels?.entry || stockData.quote.price,
-          stopLoss: stockData.swingPlaybook.levels?.stop || (stockData.quote.price * 0.96),
-          target1: stockData.swingPlaybook.levels?.t1 || (stockData.quote.price * 1.08),
-          target2: stockData.swingPlaybook.levels?.t2 || (stockData.quote.price * 1.15),
-          atr: stockData.technicals?.indicators?.atr?.value || (stockData.quote.price * 0.02),
-          marketRegime: stockData.marketRegime?.regime || 'NEUTRAL'
-        });
-      } catch (logErr) {
-        console.warn('[Analysis] Signal logger notice:', logErr.message);
-      }
-    }
+    // NOTE: signals are NOT logged from user clicks any more. That created selection bias (only stocks you looked at),
+    // used intraday prices, and polluted the forward test. Signals are logged by `npm run eod-scan` after the close.
+    const signalAudit = null;
 
     const result = {
       symbol: symbol.toUpperCase(),

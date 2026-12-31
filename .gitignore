@@ -29,3 +29,7 @@ dist-ssr
 # Database
 data/*.db
 data/*.db-journal
+# Market data cache + generated reports (signals_chain.ndjson is intentionally NOT ignored: commit it)
+data/ohlcv/
+data/test_fixture/
+data/backtest_report.json

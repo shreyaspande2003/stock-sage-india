@@ -210,7 +210,7 @@ function buildSwingPlaybook(quote, technicals, ohlcv = [], marketRegime = null) 
     rules: [
       'Stop = tighter of structure and ATR, bounded by floor.',
       'Take 50% at T1, move stop to breakeven.',
-      'Max total open risk 4% of capital.',
+      `Max total open risk ${6}% of capital (portfolio heat cap).`,
     ],
   };
 }

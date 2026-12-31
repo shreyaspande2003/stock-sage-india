@@ -30,6 +30,15 @@ async function getNiftyHistory() {
  * @returns {Object} RS metrics: rsScore (0 to 1), rsRating (0 to 99), outperformance20d, outperformance60d, rsLineStatus
  */
 async function calculateRelativeStrength(stockOhlcv) {
+  const niftyHistory = await getNiftyHistory();
+  return computeRelativeStrength(stockOhlcv, niftyHistory);
+}
+
+/**
+ * Pure (no I/O) RS computation so the backtester and the live app use the exact same math.
+ * Only bars present in both series up to the last stock bar are used (no lookahead).
+ */
+function computeRelativeStrength(stockOhlcv, niftyHistory) {
   if (!stockOhlcv || stockOhlcv.length < 20) {
     return {
       rsScore: 0.5,
@@ -40,7 +49,6 @@ async function calculateRelativeStrength(stockOhlcv) {
     };
   }
 
-  const niftyHistory = await getNiftyHistory();
   if (!niftyHistory || niftyHistory.length < 20) {
     return {
       rsScore: 0.5,
@@ -155,4 +163,4 @@ async function calculateRelativeStrength(stockOhlcv) {
   };
 }
 
-module.exports = { calculateRelativeStrength, getNiftyHistory };
+module.exports = { calculateRelativeStrength, computeRelativeStrength, getNiftyHistory };

@@ -10,7 +10,11 @@
     "build": "vite build",
     "postinstall": "npm run build",
     "preview": "vite preview",
-    "start": "NODE_ENV=production node server/index.cjs"
+    "start": "NODE_ENV=production node server/index.cjs",
+    "backtest": "node server/backtest/portfolio_backtest.cjs",
+    "backtest:smoke": "node server/backtest/makeTestFixture.cjs data/test_fixture 22 && node server/backtest/portfolio_backtest.cjs --offline --data-dir data/test_fixture --limit 22 --years 3 --baseline-runs 20",
+    "eod-scan": "node server/jobs/eodScan.cjs",
+    "test": "node --test server/tests/*.test.cjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^6.1.1",
