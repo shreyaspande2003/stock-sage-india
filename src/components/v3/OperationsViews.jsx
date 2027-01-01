@@ -369,7 +369,7 @@ export function SystemHealth({ navigate }) {
   );
 }
 
-export function SettingsView({ theme, onToggleTheme, density, onToggleDensity }) {
+export function SettingsView({ theme, onToggleTheme, density, onToggleDensity, showAdvanced, onToggleAdvanced }) {
   const [authInfo, setAuthInfo] = useState(null);
   const [tokenInput, setTokenInput] = useState(getOperatorToken());
   const [savedFlag, setSavedFlag] = useState(false);
@@ -412,6 +412,11 @@ export function SettingsView({ theme, onToggleTheme, density, onToggleDensity })
             <button type="button" className="v3-btn" onClick={onToggleDensity}>
               Table Density: {density === 'compact' ? 'Compact (12px)' : 'Readable (13px)'}
             </button>
+            {onToggleAdvanced && (
+              <button type="button" className="v3-btn" onClick={onToggleAdvanced}>
+                Advanced Quant Tabs: {showAdvanced ? 'Visible' : 'Hidden (Simple Mode)'}
+              </button>
+            )}
           </div>
           <div className="v3-muted" style={{ marginTop: 12 }}>
             Server Env Flags: AI Provider <strong>{authInfo?.ai_env_configured ? 'Configured' : 'Not Configured'}</strong> · Telegram{' '}

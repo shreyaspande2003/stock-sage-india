@@ -16,7 +16,7 @@ const formatInr = (val) => {
   return `₹${Number(val).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 };
 
-export default function PortfolioWorkbench({ navigate }) {
+export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
   const [envelope, setEnvelope] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -108,7 +108,9 @@ export default function PortfolioWorkbench({ navigate }) {
         </div>
       </div>
 
-      <CriticalGateBanner dataQuality={envelope?.data_quality} status={envelope?.status} asOf={envelope?.as_of} />
+      {envelope && (envelope.status === 'UNAVAILABLE' || envelope?.data_quality?.state === 'NO_TRADE') && (
+        <CriticalGateBanner dataQuality={envelope?.data_quality} status={envelope?.status} asOf={envelope?.as_of} />
+      )}
 
       {error && (
         <div className="v3-banner critical" role="alert">
@@ -304,7 +306,7 @@ export default function PortfolioWorkbench({ navigate }) {
             </div>
           )}
 
-          <RunProvenanceBar envelope={envelope} />
+          {showAdvanced && <RunProvenanceBar envelope={envelope} />}
         </>
       )}
     </div>

@@ -19,7 +19,7 @@ function parseRoute(pathname) {
   if (clean === '/' || clean === '/app') return { key: 'app' };
   if (clean === '/discover') return { key: 'discover' };
   if (clean.startsWith('/stocks/')) {
-    const sym = decodeURIComponent(clean.slice('/stocks/'.length)).split('/')[0] || 'TCS';
+    const sym = decodeURIComponent(clean.slice('/stocks/'.length)).split('/')[0] || 'RELIANCE';
     return { key: 'stock', symbol: sym.toUpperCase() };
   }
   if (clean === '/intelligence') return { key: 'intelligence' };
@@ -39,7 +39,8 @@ function parseRoute(pathname) {
 export default function App() {
   const [path, setPath] = useState(() => window.location.pathname || '/app');
   const [theme, setTheme] = useState('light');
-  const [density, setDensity] = useState('compact');
+  const [density, setDensity] = useState('readable');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [overviewEnvelope, setOverviewEnvelope] = useState(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
@@ -91,53 +92,55 @@ export default function App() {
     window.scrollTo(0, 0);
   }, []);
 
-  const inspectStock = useCallback((row) => {
-    if (!row?.symbol) return;
+  const inspectStock = useCallback((rowOrSymbol) => {
+    if (!rowOrSymbol) return;
+    if (typeof rowOrSymbol === 'string') {
+      navigate(`/stocks/${encodeURIComponent(rowOrSymbol)}`);
+      return;
+    }
+    const row = rowOrSymbol;
     setDrawerContent(
       <div>
-        <h3 style={{ marginTop: 0 }}>{row.symbol}</h3>
-        <div className="v3-muted" style={{ marginBottom: 10 }}>
-          Quick Factor Provenance &amp; Candidate Rationale
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 12 }}>
-          <div><span className="v3-muted">Close:</span> <strong className="num">₹{row.close ?? '—'}</strong></div>
-          <div><span className="v3-muted">Composite:</span> <strong className="num">{row.score ?? '—'}</strong></div>
-          <div><span className="v3-muted">6M Ret:</span> <strong className="num">{row.r6_pct ?? '—'}%</strong></div>
-          <div><span className="v3-muted">12M Ret:</span> <strong className="num">{row.r12_pct ?? '—'}%</strong></div>
-          <div><span className="v3-muted">Ann Vol:</span> <strong className="num">{row.vol_pct ?? '—'}%</strong></div>
-          <div><span className="v3-muted">ADV 20d:</span> <strong className="num">₹{row.median_val_cr ?? '—'} Cr</strong></div>
+        <h3 style={{ marginTop: 0 }}>{row.symbol} {row.name ? `— ${row.name}` : ''}</h3>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 12 }}>
+          <div><span className="v3-muted">Price:</span> <strong className="num">₹{row.close ?? '—'}</strong></div>
+          <div><span className="v3-muted">Score:</span> <strong className="num">{row.score ?? '—'}</strong></div>
+          <div><span className="v3-muted">Setup:</span> <strong>{row.setup || row.flags || '—'}</strong></div>
+          <div><span className="v3-muted">6M Return:</span> <strong className="num">{row.r6_pct != null ? `${row.r6_pct}%` : '—'}</strong></div>
+          {row.entry != null && <div><span className="v3-muted">Entry:</span> <strong className="num">₹{row.entry}</strong></div>}
+          {row.stop != null && <div><span className="v3-muted">Stop Loss:</span> <strong className="num">₹{row.stop}</strong></div>}
+          {row.t1 != null && <div><span className="v3-muted">Target 1:</span> <strong className="num">₹{row.t1}</strong></div>}
         </div>
         {row.reasons && (
-          <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>{row.reasons}</p>
+          <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>{row.reasons}</p>
         )}
         <button
           type="button"
           className="v3-btn primary"
           onClick={() => navigate(`/stocks/${encodeURIComponent(row.symbol)}`)}
         >
-          Open Full Stock Research →
+          Open Full Chart &amp; Trade Plan →
         </button>
       </div>
     );
   }, [navigate]);
 
-  const inspectEvent = useCallback((ev) => {
-    if (!ev) return;
+  const inspectEvent = useCallback((evOrId) => {
+    if (!evOrId) return;
+    if (typeof evOrId === 'string') {
+      navigate(`/events/${encodeURIComponent(evOrId)}`);
+      return;
+    }
     setDrawerContent(
       <div>
-        <h3 style={{ marginTop: 0 }}>{ev.symbol} — {ev.event_type}</h3>
-        <div className="v3-muted" style={{ marginBottom: 8 }}>Event ID: <code>{ev.event_id}</code></div>
-        <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>{ev.why_relevant || ev.summary}</p>
-        <div className="v3-muted" style={{ marginBottom: 12 }}>
-          Ex-date: <code>{ev.ex_date || ev.effective_date || 'N/A'}</code> · Effective session:{' '}
-          <code>{ev.first_tradable_session || 'N/A'}</code>
-        </div>
+        <h3 style={{ marginTop: 0 }}>{evOrId.symbol} — {evOrId.event_type}</h3>
+        <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>{evOrId.why_relevant || evOrId.summary}</p>
         <button
           type="button"
           className="v3-btn primary"
-          onClick={() => navigate(`/events/${encodeURIComponent(ev.event_id)}`)}
+          onClick={() => navigate(`/events/${encodeURIComponent(evOrId.event_id)}`)}
         >
-          Open Event Impact Study →
+          Open Event Details →
         </button>
       </div>
     );
@@ -155,18 +158,19 @@ export default function App() {
         navigate={navigate}
         onInspectStock={inspectStock}
         onInspectEvent={inspectEvent}
+        showAdvanced={showAdvanced}
       />
     );
   } else if (route.key === 'discover') {
-    view = <StockDiscovery navigate={navigate} onInspectStock={inspectStock} />;
+    view = <StockDiscovery navigate={navigate} onInspectStock={inspectStock} showAdvanced={showAdvanced} />;
   } else if (route.key === 'stock') {
-    view = <StockResearch symbol={route.symbol} navigate={navigate} />;
+    view = <StockResearch symbol={route.symbol} navigate={navigate} showAdvanced={showAdvanced} />;
   } else if (route.key === 'intelligence') {
     view = <MarketIntelligence navigate={navigate} onInspectEvent={inspectEvent} />;
   } else if (route.key === 'events') {
     view = <EventStudyWorkspace eventId={route.eventId} navigate={navigate} />;
   } else if (route.key === 'portfolio') {
-    view = <PortfolioWorkbench navigate={navigate} />;
+    view = <PortfolioWorkbench navigate={navigate} showAdvanced={showAdvanced} />;
   } else if (route.key === 'strategies') {
     view = <StrategyLab navigate={navigate} />;
   } else if (route.key === 'alerts') {
@@ -182,6 +186,8 @@ export default function App() {
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         density={density}
         onToggleDensity={() => setDensity((d) => (d === 'compact' ? 'readable' : 'compact'))}
+        showAdvanced={showAdvanced}
+        onToggleAdvanced={() => setShowAdvanced((v) => !v)}
       />
     );
   }
@@ -194,8 +200,8 @@ export default function App() {
       unreadAlerts={unreadAlerts}
       theme={theme}
       onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-      density={density}
-      onToggleDensity={() => setDensity((d) => (d === 'compact' ? 'readable' : 'compact'))}
+      showAdvanced={showAdvanced}
+      onToggleAdvanced={() => setShowAdvanced((v) => !v)}
       drawerContent={drawerContent}
       onCloseDrawer={() => setDrawerContent(null)}
     >

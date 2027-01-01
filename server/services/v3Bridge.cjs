@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { handleV3LiveFallback } = require('./v3LiveFallback.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
@@ -61,9 +62,20 @@ function emptyFailClosedEnvelope(action, reason) {
 
 function callPythonV3(action, args = {}) {
   return new Promise((resolve) => {
+    const finish = async (res) => {
+      if (!res || res.status === 'UNAVAILABLE') {
+        const liveRes = await handleV3LiveFallback(action, args);
+        if (liveRes) {
+          resolve(liveRes);
+          return;
+        }
+      }
+      resolve(res);
+    };
+
     const pyExe = resolvePythonExecutable();
     if (!pyExe) {
-      resolve(
+      finish(
         emptyFailClosedEnvelope(
           action,
           'Local Python engine (.venv) not present on this runtime. Run locally (`uv run stocksage backfill`) for full EOD data; fail-closed NO_TRADE active.'
@@ -82,7 +94,7 @@ function callPythonV3(action, args = {}) {
     let stderr = '';
     const timer = setTimeout(() => {
       child.kill();
-      resolve(emptyFailClosedEnvelope(action, `Python bridge timed out for ${action}.`));
+      finish(emptyFailClosedEnvelope(action, `Python bridge timed out for ${action}.`));
     }, 30000);
 
     child.stdout.on('data', (chunk) => {
@@ -93,18 +105,18 @@ function callPythonV3(action, args = {}) {
     });
     child.on('error', (err) => {
       clearTimeout(timer);
-      resolve(emptyFailClosedEnvelope(action, `Python bridge unavailable: ${err.message}`));
+      finish(emptyFailClosedEnvelope(action, `Python bridge unavailable: ${err.message}`));
     });
     child.on('close', (code) => {
       clearTimeout(timer);
       if (code !== 0 || !stdout.trim()) {
-        resolve(emptyFailClosedEnvelope(action, stderr.trim() || `Python exited with code ${code}`));
+        finish(emptyFailClosedEnvelope(action, stderr.trim() || `Python exited with code ${code}`));
         return;
       }
       try {
-        resolve(JSON.parse(stdout));
+        finish(JSON.parse(stdout));
       } catch (err) {
-        resolve(emptyFailClosedEnvelope(action, `Invalid JSON from Python bridge: ${err.message}`));
+        finish(emptyFailClosedEnvelope(action, `Invalid JSON from Python bridge: ${err.message}`));
       }
     });
 

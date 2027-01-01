@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { getDiscover } from '../../v3Api.js';
 import { CriticalGateBanner, DataStatusPill, RunProvenanceBar } from './Primitives.jsx';
 
-export default function StockDiscovery({ navigate, onInspectStock }) {
+export default function StockDiscovery({ navigate, onInspectStock, showAdvanced = false }) {
   const [search, setSearch] = useState('');
   const [eligibleOnly, setEligibleOnly] = useState(true);
   const [flagFilter, setFlagFilter] = useState('');
@@ -11,10 +11,12 @@ export default function StockDiscovery({ navigate, onInspectStock }) {
   const [page, setPage] = useState(1);
   const [envelope, setEnvelope] = useState(null);
   const [compareList, setCompareList] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   const load = async (overridePage = page) => {
     setError('');
+    setLoading(true);
     try {
       const res = await getDiscover({
         search,
@@ -28,6 +30,8 @@ export default function StockDiscovery({ navigate, onInspectStock }) {
       setEnvelope(res);
     } catch (e) {
       setError(e.message);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -58,13 +62,15 @@ export default function StockDiscovery({ navigate, onInspectStock }) {
     <div>
       <div className="v3-card-head">
         <div>
-          <h1 style={{ margin: 0, fontSize: '1.25rem' }}>Stock Discovery (Point-in-Time Universe Screener)</h1>
-          <div className="v3-muted">Server-sorted &amp; paginated candidate pool with factor decomposition and explicit hard-filter reasons.</div>
+          <h1 style={{ margin: 0, fontSize: '1.3rem' }}>Top Picks &amp; Stock Screener</h1>
+          <div className="v3-muted">Live NSE stock rankings by momentum, technical setup quality, and risk/reward levels.</div>
         </div>
-        <a className="v3-btn" href={exportUrl} download="stocksage_discover.csv">Export Filtered CSV</a>
+        <a className="v3-btn" href={exportUrl} download="stocksage_discover.csv">Download CSV</a>
       </div>
 
-      <CriticalGateBanner dataQuality={envelope?.data_quality} status={envelope?.status} asOf={envelope?.as_of} />
+      {envelope && (envelope.status === 'UNAVAILABLE' || envelope?.data_quality?.state === 'NO_TRADE') && (
+        <CriticalGateBanner dataQuality={envelope?.data_quality} status={envelope?.status} asOf={envelope?.as_of} />
+      )}
       {error && <div className="v3-banner critical">{error}</div>}
 
       {/* Saved Views & Filter Controls */}
@@ -133,8 +139,10 @@ export default function StockDiscovery({ navigate, onInspectStock }) {
               </tr>
             </thead>
             <tbody>
-              {items.length === 0 ? (
-                <tr><td colSpan={11} className="v3-muted">No matching rows in point-in-time lake.</td></tr>
+              {loading && items.length === 0 ? (
+                <tr><td colSpan={11} className="v3-muted">Scanning live NSE stocks...</td></tr>
+              ) : items.length === 0 ? (
+                <tr><td colSpan={11} className="v3-muted">No matching stocks found for current filter.</td></tr>
               ) : (
                 items.map((r) => (
                   <tr key={r.symbol}>
@@ -148,7 +156,7 @@ export default function StockDiscovery({ navigate, onInspectStock }) {
                     </td>
                     <td className="num">{r.rank ?? '—'}</td>
                     <td>
-                      <button type="button" className="v3-btn" onClick={() => onInspectStock(r.symbol)}>
+                      <button type="button" className="v3-btn" onClick={() => onInspectStock(r)}>
                         <strong>{r.symbol}</strong>
                       </button>
                     </td>
@@ -179,7 +187,7 @@ export default function StockDiscovery({ navigate, onInspectStock }) {
         </div>
       </div>
 
-      <RunProvenanceBar envelope={envelope} />
+      {showAdvanced && <RunProvenanceBar envelope={envelope} />}
     </div>
   );
 }

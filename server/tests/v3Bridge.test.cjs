@@ -1,4 +1,5 @@
 // Integration tests for StockSage 3 Express BFF (/api/v3/*), fail-closed envelopes, CSV export, and §18 operator auth.
+process.env.STOCKSAGE_OFFLINE_TEST = '1';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
