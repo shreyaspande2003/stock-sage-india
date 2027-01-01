@@ -91,7 +91,7 @@ export default function StockDiscovery({ navigate, onInspectStock, showAdvanced 
         </select>
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.84rem' }}>
           <input type="checkbox" checked={eligibleOnly} onChange={(e) => { setEligibleOnly(e.target.checked); setPage(1); }} />
-          Eligible Top-300 Pool Only (uncheck to inspect excluded names &amp; reasons)
+          Active Screened Pool Only
         </label>
         <button type="button" className="v3-btn primary" onClick={() => { setPage(1); load(1); }}>Apply Filter</button>
       </div>
@@ -167,7 +167,7 @@ export default function StockDiscovery({ navigate, onInspectStock, showAdvanced 
                       />
                     </td>
                     <td className="num" style={{ fontSize: '0.78rem' }}>
-                      Buy ₹{r.entry ?? r.close ?? '—'} · SL ₹{r.stop ?? '—'} · T1 ₹{r.t1 ?? '—'}
+                      {String(r.verdict || '').includes('BUY') ? 'Buy' : 'Ref'} ₹{r.entry ?? r.close ?? '—'} · SL ₹{r.stop ?? '—'} · T1 ₹{r.t1 ?? '—'}
                     </td>
                     <td style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>{r.whats_right || r.reasons}</td>
                     <td>

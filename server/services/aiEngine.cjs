@@ -429,14 +429,34 @@ function generateDeterministicExpertSynthesis(stockData) {
     newsAnalyst,
     sentimentAnalyst,
     bullResearcher: {
-      thesis: `Strong technical momentum supported by ${rs.rsRating || 50}/99 relative strength and volume accumulation.`,
-      evidence: [`Volume pacing at ${ind.volume?.ratio || 1.2}x`, `RSI at ${rsiVal} in expanding zone`],
-      holes: ['Requires NIFTY broader market stability to reach extension targets'],
+      thesis: isBullish
+        ? `Strong technical momentum supported by ${rs.rsRating ?? 50}/99 relative strength and volume accumulation.`
+        : rsiVal < 35
+          ? `Deeply oversold (RSI ${rsiVal}) — short-term relief bounce toward moving averages possible, though primary trend remains weak.`
+          : `Consolidating near support with RS ${rs.rsRating ?? 50}/99; watching for volume breakout confirmation.`,
+      evidence: [
+        `Volume pacing at ${ind.volume?.ratio ?? 1.0}x 20-day average`,
+        rsiVal >= 55 && rsiVal <= 75
+          ? `RSI at ${rsiVal} in expanding bullish zone`
+          : rsiVal < 35
+            ? `RSI at ${rsiVal} (oversold relief-bounce territory)`
+            : `RSI at ${rsiVal} (neutral consolidation)`,
+      ],
+      holes: isBullish
+        ? ['Requires NIFTY broader market stability to reach extension targets']
+        : ['Wait for price above rising 20 & 50 EMA before committing fresh capital'],
     },
     bearResearcher: {
-      thesis: `Overhead resistance and macro regime volatility could cap near-term follow-through.`,
-      evidence: [`Market regime is ${regime.regime}`, `Nearby resistance at ₹${srResistances[0] || Math.round(price * 1.05)}`],
-      holes: ['Strong institutional volume absorption limits deep downside'],
+      thesis: isAvoid
+        ? `Downtrend structure below major moving averages (RS ${rs.rsRating ?? 50}/99) limits upside until base forms.`
+        : `Overhead resistance and macro regime volatility could cap near-term follow-through.`,
+      evidence: [
+        `Market regime is ${regime.regime}`,
+        `Overhead resistance near ₹${srResistances[0] || Math.round(price * 1.05)}`,
+      ],
+      holes: isBullish
+        ? ['Strong institutional volume absorption limits deep downside']
+        : ['High downside risk if recent swing support fails'],
     },
     researchManager: {
       winner: isBullish ? 'BULL THESIS' : isBearish ? 'BEAR THESIS' : 'BALANCED THESIS',

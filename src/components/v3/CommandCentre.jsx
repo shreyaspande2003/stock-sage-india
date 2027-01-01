@@ -245,7 +245,7 @@ export default function CommandCentre({
                     <td><DataStatusPill state={verdictState(row.verdict || row.setup)} label={row.verdict || row.setup || 'WAIT'} /></td>
                     <td className="num"><strong>{row.score ?? '—'}/100</strong></td>
                     <td className="num" style={{ fontSize: '0.79rem' }}>
-                      Buy ₹{row.entry ?? row.close} · SL ₹{row.stop ?? '—'} · T1 ₹{row.t1 ?? '—'}
+                      {String(row.verdict || '').includes('BUY') ? 'Buy' : 'Ref'} ₹{row.entry ?? row.close} · SL ₹{row.stop ?? '—'} · T1 ₹{row.t1 ?? '—'}
                     </td>
                     <td style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>{row.whats_right || row.reasons}</td>
                     <td>
