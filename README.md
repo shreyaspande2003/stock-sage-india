@@ -1,6 +1,8 @@
-# StockSage 2 (`v2.0.0`)
+# StockSage India (`v2.0.0`)
 
-Private, end-of-day, rules-based NSE cash-equity portfolio and validation engine.
+Dual-track repository containing:
+1. **Web Application (Render / Node + Vite React)** — `package.json`, [`server/`](server/), [`src/App.jsx`](src/App.jsx)
+2. **StockSage 2 Quantitative Portfolio & Validation Engine (Python 3.12)** — [`pyproject.toml`](pyproject.toml), [`config/`](config/), [`src/stocksage/`](src/stocksage/), [`tests/`](tests/)
 
 ## Implemented Architecture (Phases 0 & 1)
 - **Typed Config & Provenance** ([`config/`](config/), [`src/stocksage/config.py`](src/stocksage/config.py)): Pydantic v2 strict validation + deterministic SHA-256 `canonical_hash()`.
@@ -12,6 +14,16 @@ Private, end-of-day, rules-based NSE cash-equity portfolio and validation engine
 - **Research Backtester & Baselines** ([`src/stocksage/research/`](src/stocksage/research/)): Strictly causal event-driven backtester, passive TRI & 200-SMA hurdles, monthly-persistent random-rank portfolios, DSR, CSCV PBO, monthly block bootstrap, and noise/planted-momentum checker tests.
 
 ## Quickstart
+
+### Web App (Render / Node.js)
+```bash
+npm install --include=dev
+npm run build
+npm test
+npm start
+```
+
+### StockSage 2 Quantitative Engine (Python 3.12)
 ```bash
 uv sync --python 3.12
 uv run pytest -v

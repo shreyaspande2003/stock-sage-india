@@ -15,10 +15,14 @@ data/*.sqlite
 data/*.sqlite-*
 data/*.db
 data/*.db-*
+data/ohlcv/
+data/test_fixture/
+data/backtest_report.json
 reports/
 
-# Legacy Node artifacts if present locally
+# Node build/runtime caches
 node_modules/
+dist-ssr/
 
 # Secrets & OS
 .env
