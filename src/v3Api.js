@@ -48,7 +48,8 @@ export const runDeepStockAnalysis = (symbol) =>
   v3Fetch(`/stocks/${encodeURIComponent(symbol)}/deep-analyze`, { method: 'POST' });
 export const getEventStudy = (eventId) => v3Fetch(`/events/${encodeURIComponent(eventId)}/study`);
 export const getIntelligenceFeed = () => v3Fetch('/intelligence/feed');
-export const getPortfolioSummary = () => v3Fetch('/portfolio/summary');
+export const getPortfolioSummary = (mode = 'investor') =>
+  v3Fetch(`/portfolio/summary?mode=${encodeURIComponent(mode)}`);
 export const importPortfolioFills = (file) => {
   const fd = new FormData();
   fd.append('fills', file);

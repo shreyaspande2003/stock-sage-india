@@ -26,11 +26,12 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
   const [scenarioEnvelope, setScenarioEnvelope] = useState(null);
   const [scenarioLoading, setScenarioLoading] = useState(false);
   const [filterMode, setFilterMode] = useState('ALL');
+  const [advisorMode, setAdvisorMode] = useState('investor');
 
-  const loadPortfolio = () => {
+  const loadPortfolio = (overrideMode = advisorMode) => {
     setLoading(true);
     setError('');
-    getPortfolioSummary()
+    getPortfolioSummary(overrideMode)
       .then((res) => setEnvelope(res))
       .catch((err) => {
         setError(err.status === 401
@@ -41,8 +42,8 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
   };
 
   useEffect(() => {
-    loadPortfolio();
-  }, []);
+    loadPortfolio(advisorMode);
+  }, [advisorMode]);
 
   const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
@@ -54,7 +55,7 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
       const res = await importPortfolioFills(file);
       const count = res?.payload?.imported ?? res?.payload?.positions_count ?? 'CSV';
       setImportMessage(`Imported fills successfully (${count}). Portfolio rebuilt from fills.`);
-      loadPortfolio();
+      loadPortfolio(advisorMode);
     } catch (err) {
       setError(err.message || 'CSV import failed');
     } finally {
@@ -84,7 +85,10 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
   const scenario = scenarioEnvelope?.payload || null;
 
   const totalInvested = holdings.reduce((s, h) => s + ((Number(h.qty) || 0) * (Number(h.avg_cost) || 0)), 0);
-  const exitCount = holdings.filter((h) => String(h.advice?.action || '').includes('EXIT')).length;
+  const exitCount = holdings.filter((h) => {
+    const a = String(h.advice?.action || '');
+    return a.includes('EXIT') || a.includes('SWITCH');
+  }).length;
   const profitCount = holdings.filter((h) => {
     const a = String(h.advice?.action || '');
     return a.includes('BOOK') || a.includes('TRAIL');
@@ -92,7 +96,7 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
   const shownHoldings = filterMode === 'ACTION'
     ? holdings.filter((h) => {
         const a = String(h.advice?.action || '');
-        return a.includes('EXIT') || a.includes('BOOK') || a.includes('TRAIL');
+        return a.includes('EXIT') || a.includes('SWITCH') || a.includes('BOOK') || a.includes('TRAIL');
       })
     : holdings;
 
@@ -106,6 +110,15 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
+            aria-label="Portfolio strategy style"
+            className="v3-btn"
+            value={advisorMode}
+            onChange={(e) => setAdvisorMode(e.target.value)}
+          >
+            <option value="investor">Core Investor (Hold Quality &amp; ETFs)</option>
+            <option value="swing">Strict Swing Trader (-7% Stop Rule)</option>
+          </select>
           <label className="v3-btn primary" style={{ display: 'inline-block' }}>
             {uploading ? 'Importing...' : 'Import Statement (PDF / Excel / CSV)'}
             <input
@@ -116,7 +129,7 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
               style={{ display: 'none' }}
             />
           </label>
-          <button type="button" className="v3-btn" onClick={loadPortfolio} disabled={loading}>
+          <button type="button" className="v3-btn" onClick={() => loadPortfolio(advisorMode)} disabled={loading}>
             Refresh Live Prices
           </button>
         </div>

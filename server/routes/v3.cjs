@@ -126,8 +126,9 @@ router.get('/intelligence/feed', async (_req, res) => {
   res.json(await callPythonV3('intelligence'));
 });
 
-router.get('/portfolio/summary', requireOperatorAuth, async (_req, res) => {
-  res.json(await callPythonV3('portfolio_summary'));
+router.get('/portfolio/summary', requireOperatorAuth, async (req, res) => {
+  const mode = req.query.mode === 'swing' ? 'swing' : 'investor';
+  res.json(await callPythonV3('portfolio_summary', { mode }));
 });
 
 router.post('/portfolio/import', requireOperatorAuth, uploadStatement.single('fills'), async (req, res) => {

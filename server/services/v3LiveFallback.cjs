@@ -195,47 +195,129 @@ function writeLocalHoldings(rows) {
   fs.writeFileSync(HOLDINGS_FILE, JSON.stringify(rows, null, 2), 'utf8');
 }
 
-function evaluateHoldingAdvice(h, lastClose, pnlPct, quote) {
-  const above200 = quote?.twoHundredDayAvg && lastClose > quote.twoHundredDayAvg;
-  if (pnlPct <= -7 || (quote?.twoHundredDayAvg && lastClose < quote.twoHundredDayAvg * 0.94 && pnlPct < 0)) {
+function evaluateHoldingAdvice(h, lastClose, pnlPct, quote, mode = 'investor') {
+  const sym = String(h.symbol || '').toUpperCase();
+  const isEtf = /(ETF|BEES|IETF|GOLD|SILVER)/i.test(sym) || /(ETF|BEES)/i.test(h.name || '');
+  const meta = UNIVERSE_200.find((u) => u.symbol === sym);
+  const isLargeCap = Boolean((quote?.marketCap && quote.marketCap >= 4e11) || meta?.cap === 'LARGE_CAP');
+  const dma50 = quote?.fiftyDayAvg || null;
+  const dma200 = quote?.twoHundredDayAvg || null;
+  const above50 = dma50 ? lastClose >= dma50 : null;
+  const above200 = dma200 ? lastClose >= dma200 : null;
+
+  if (mode === 'swing') {
+    if (pnlPct <= -7 || (dma200 && lastClose < dma200 * 0.94 && pnlPct < 0)) {
+      return {
+        action: 'EXIT / CUT LOSS',
+        severity: 'FAILED',
+        target_price: round(h.avg_cost, 2),
+        stop_price: round(lastClose * 0.96, 2),
+        reason: `Swing stop (-7%) triggered (${pnlPct}%). Protect active trading capital.`,
+      };
+    }
+    if (pnlPct >= 20) {
+      return {
+        action: 'RIDE / TRAIL STOP',
+        severity: 'PASS',
+        target_price: round(lastClose * 1.15, 2),
+        stop_price: round(dma50 || lastClose * 0.93, 2),
+        reason: `Up +${pnlPct}%. Trail swing stop at ₹${round(dma50 || lastClose * 0.93, 2)}.`,
+      };
+    }
+    if (pnlPct >= 10) {
+      return {
+        action: 'BOOK 50% PROFIT',
+        severity: 'PASS',
+        target_price: round(lastClose * 1.12, 2),
+        stop_price: round(h.avg_cost, 2),
+        reason: `Up +${pnlPct}%. Book half and move stop to cost ₹${round(h.avg_cost, 2)}.`,
+      };
+    }
     return {
-      action: 'EXIT / CUT LOSS',
-      severity: 'FAILED',
-      target_price: round(h.avg_cost, 2),
-      stop_price: round(lastClose * 0.97, 2),
-      reason: `Down ${pnlPct}%${above200 === false ? ' & below 200 DMA' : ''}. Capital protection triggered — review exit.`,
+      action: 'HOLD SWING',
+      severity: 'EOD',
+      target_price: round(h.avg_cost * 1.12, 2),
+      stop_price: round(h.avg_cost * 0.93, 2),
+      reason: 'Within swing tolerance — hold with -7% stop.',
     };
   }
-  if (pnlPct >= 20) {
+
+  // Default: Core / Positional Investor Mode (respects ETFs, Large Caps, bounce recovery, and avoids panic selling)
+  if (pnlPct >= 25) {
     return {
-      action: 'RIDE / TRAIL STOP',
+      action: 'HOLD WINNER (TRAIL)',
       severity: 'PASS',
-      target_price: round(lastClose * 1.15, 2),
-      stop_price: round(lastClose * 0.92, 2),
-      reason: `Up +${pnlPct}%. Strong winner — trail stop at ₹${round(lastClose * 0.92, 2)} instead of exiting early.`,
+      target_price: round(lastClose * 1.25, 2),
+      stop_price: round(dma50 || lastClose * 0.90, 2),
+      reason: `Up +${pnlPct}%. Compounding winner — hold & trail stop near ₹${round(dma50 || lastClose * 0.90, 2)}.`,
     };
   }
   if (pnlPct >= 10) {
     return {
-      action: 'BOOK 50% PROFIT',
+      action: 'HOLD / BOOK PARTIAL',
       severity: 'PASS',
-      target_price: round(lastClose * 1.12, 2),
+      target_price: round(lastClose * 1.18, 2),
       stop_price: round(h.avg_cost, 2),
-      reason: `Up +${pnlPct}%. Consider booking partial gains and moving stop to cost ₹${round(h.avg_cost, 2)}.`,
+      reason: `Up +${pnlPct}%. Trend profitable — hold core or trim 25-50% into strength.`,
+    };
+  }
+  if (isEtf) {
+    return {
+      action: 'HOLD (CORE ETF)',
+      severity: 'PASS',
+      target_price: round(Math.max(h.avg_cost * 1.15, lastClose * 1.12), 2),
+      stop_price: null,
+      reason: `${pnlPct}% index/commodity ETF — never panic-sell ETFs on dips; hold through cycle.`,
+    };
+  }
+  if (pnlPct <= -30 && !isLargeCap && above50 === false && above200 === false) {
+    return {
+      action: 'REVIEW / SWITCH ON BOUNCE',
+      severity: 'FAILED',
+      target_price: round(dma50 || h.avg_cost * 0.85, 2),
+      stop_price: round(lastClose * 0.92, 2),
+      reason: `Down ${pnlPct}% below 50 & 200 DMA — freeze fresh buying; trim/rotate on bounce toward ₹${round(dma50 || h.avg_cost * 0.85, 2)}.`,
+    };
+  }
+  if (pnlPct <= -20 && above50 === true) {
+    return {
+      action: 'HOLD BOUNCE (WAIT)',
+      severity: 'DELAYED',
+      target_price: round(dma200 || h.avg_cost, 2),
+      stop_price: round(dma50 * 0.96, 2),
+      reason: `Down ${pnlPct}%, but reclaiming 50 DMA — hold recovery rally before deciding.`,
+    };
+  }
+  if (isLargeCap && pnlPct < 0) {
+    return {
+      action: 'HOLD (CORE BLUECHIP)',
+      severity: 'EOD',
+      target_price: round(Math.max(h.avg_cost * 1.15, dma200 || lastClose * 1.12), 2),
+      stop_price: round((dma200 || lastClose) * 0.88, 2),
+      reason: `Bluechip in ${pnlPct}% pullback — hold for earnings/market cycle recovery; avoid panic exit.`,
+    };
+  }
+  if (pnlPct <= -15) {
+    return {
+      action: 'HOLD (FREEZE AVERAGING)',
+      severity: 'DELAYED',
+      target_price: round(dma50 || h.avg_cost, 2),
+      stop_price: round(lastClose * 0.88, 2),
+      reason: `Down ${pnlPct}% below key averages — hold current qty, do NOT average down until it reclaims 50 DMA (₹${round(dma50 || lastClose * 1.08, 2)}).`,
     };
   }
   return {
-    action: 'HOLD & MONITOR',
+    action: 'HOLD STEADY',
     severity: 'EOD',
-    target_price: round(h.avg_cost * 1.15, 2),
-    stop_price: round(Math.min(h.avg_cost * 0.93, quote?.twoHundredDayAvg || h.avg_cost * 0.93), 2),
+    target_price: round(Math.max(h.avg_cost * 1.18, lastClose * 1.15), 2),
+    stop_price: round(Math.min(h.avg_cost * 0.85, (dma200 || lastClose) * 0.90), 2),
     reason: above200
-      ? 'Trend intact above 200 DMA — hold with stop protection.'
-      : 'Consolidating near cost — watch 200 DMA / stop level.',
+      ? 'Healthy holding above 200 DMA — hold calmly.'
+      : 'Normal consolidation range — hold and watch 50/200 DMA.',
   };
 }
 
-async function livePortfolioSummary() {
+async function livePortfolioSummary(mode = 'investor') {
   const stored = readLocalHoldings();
   if (stored.length === 0) {
     return envelope(
@@ -270,7 +352,7 @@ async function livePortfolioSummary() {
       const pnl = round(mv - invested, 2);
       const pnlPct = invested > 0 ? round((pnl / invested) * 100, 2) : 0;
       const holdDays = h.buy_date ? Math.max(0, Math.floor((Date.now() - Date.parse(h.buy_date)) / 86400000)) : null;
-      const advice = evaluateHoldingAdvice(h, last, pnlPct, q);
+      const advice = evaluateHoldingAdvice(h, last, pnlPct, q, mode);
       return {
         symbol: h.symbol,
         qty: h.qty,
@@ -291,7 +373,7 @@ async function livePortfolioSummary() {
       const invested = h.qty * h.avg_cost;
       const pnl = round(mv - invested, 2);
       const pnlPct = invested > 0 ? round((pnl / invested) * 100, 2) : 0;
-      const advice = evaluateHoldingAdvice(h, last, pnlPct, null);
+      const advice = evaluateHoldingAdvice(h, last, pnlPct, null, mode);
       return {
         symbol: h.symbol,
         qty: h.qty,
@@ -689,7 +771,7 @@ async function handleV3LiveFallback(action, args = {}) {
     if (action === 'discover') return await liveDiscover(args);
     if (action === 'stock_detail') return await liveStockDetail(args.symbol, { deepAi: Boolean(args.deep_ai) });
     if (action === 'intelligence') return await liveIntelligence();
-    if (action === 'portfolio_summary') return await livePortfolioSummary();
+    if (action === 'portfolio_summary') return await livePortfolioSummary(args.mode || 'investor');
     if (action === 'portfolio_import') return liveImportCsv(args.csv_text || '');
     if (action === 'portfolio_scenario') {
       const cur = await livePortfolioSummary();
