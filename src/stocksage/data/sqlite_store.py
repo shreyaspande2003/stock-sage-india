@@ -85,6 +85,29 @@ CREATE TABLE IF NOT EXISTS ledger_chain (
     chain_hash TEXT NOT NULL,
     FOREIGN KEY (run_id) REFERENCES runs(run_id)
 );
+
+CREATE TABLE IF NOT EXISTS alert_records (
+    alert_id TEXT PRIMARY KEY,
+    dedupe_key TEXT NOT NULL,
+    severity TEXT NOT NULL CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    why_relevant TEXT NOT NULL,
+    affected_symbols TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'UNREAD' CHECK (state IN ('UNREAD', 'ACKNOWLEDGED', 'MUTED', 'SNOOZED')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS research_notes (
+    note_id TEXT PRIMARY KEY,
+    symbol TEXT,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 

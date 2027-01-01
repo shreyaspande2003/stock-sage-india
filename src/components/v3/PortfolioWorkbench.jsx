@@ -1,0 +1,312 @@
+import React, { useEffect, useState } from 'react';
+import {
+  getPortfolioSummary,
+  importPortfolioFills,
+  runPortfolioScenario,
+} from '../../v3Api.js';
+import {
+  CriticalGateBanner,
+  DataStatusPill,
+  KpiTile,
+  RunProvenanceBar,
+} from './Primitives.jsx';
+
+const formatInr = (val) => {
+  if (val == null || Number.isNaN(Number(val))) return 'UNAVAILABLE';
+  return `₹${Number(val).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+};
+
+export default function PortfolioWorkbench({ navigate }) {
+  const [envelope, setEnvelope] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [importMessage, setImportMessage] = useState('');
+  const [shockPct, setShockPct] = useState(-10);
+  const [scenarioEnvelope, setScenarioEnvelope] = useState(null);
+  const [scenarioLoading, setScenarioLoading] = useState(false);
+
+  const loadPortfolio = () => {
+    setLoading(true);
+    setError('');
+    getPortfolioSummary()
+      .then((res) => setEnvelope(res))
+      .catch((err) => {
+        setError(err.status === 401
+          ? 'Operator token required in hosted mode. Configure session token in Settings.'
+          : err.message);
+      })
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadPortfolio();
+  }, []);
+
+  const handleFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    setImportMessage('');
+    setError('');
+    try {
+      const res = await importPortfolioFills(file);
+      const count = res?.payload?.imported ?? res?.payload?.positions_count ?? 'CSV';
+      setImportMessage(`Imported fills successfully (${count}). Portfolio rebuilt from fills.`);
+      loadPortfolio();
+    } catch (err) {
+      setError(err.message || 'CSV import failed');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleRunScenario = async (e) => {
+    e.preventDefault();
+    setScenarioLoading(true);
+    setError('');
+    try {
+      const res = await runPortfolioScenario(Number(shockPct));
+      setScenarioEnvelope(res);
+    } catch (err) {
+      setError(err.message || 'Scenario run failed');
+    } finally {
+      setScenarioLoading(false);
+    }
+  };
+
+  const p = envelope?.payload || {};
+  const holdings = p.holdings || [];
+  const navHistory = p.nav_history || [];
+  const recon = p.reconciliation || null;
+  const scenario = scenarioEnvelope?.payload || null;
+
+  return (
+    <div>
+      <div className="v3-card-head">
+        <div>
+          <h1 style={{ margin: 0, fontSize: '1.25rem' }}>Portfolio Workbench</h1>
+          <div className="v3-muted">
+            Fills-reconstructed ledger, FIFO STCG/LTCG tax buckets, and order-sheet reconciliation.
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <label className="v3-btn primary" style={{ display: 'inline-block' }}>
+            {uploading ? 'Importing...' : 'Import Contract Fills (.csv)'}
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleFileChange}
+              disabled={uploading}
+              style={{ display: 'none' }}
+            />
+          </label>
+          <button type="button" className="v3-btn" onClick={loadPortfolio} disabled={loading}>
+            Refresh Ledger
+          </button>
+        </div>
+      </div>
+
+      <CriticalGateBanner dataQuality={envelope?.data_quality} status={envelope?.status} asOf={envelope?.as_of} />
+
+      {error && (
+        <div className="v3-banner critical" role="alert">
+          <strong>{error}</strong>{' '}
+          {error.includes('Settings') && (
+            <button type="button" className="v3-btn" onClick={() => navigate('/settings')}>
+              Open Settings →
+            </button>
+          )}
+        </div>
+      )}
+      {importMessage && (
+        <div className="v3-card" style={{ borderColor: 'var(--status-green-border)' }}>
+          <DataStatusPill state="PASS" label={importMessage} />
+        </div>
+      )}
+
+      {loading && <div className="v3-card v3-muted">Loading portfolio ledger...</div>}
+
+      {!loading && !error && (
+        <>
+          <div className="v3-grid-4">
+            <KpiTile label="Net Asset Value (NAV)" value={formatInr(p.nav)} sub={`${p.positions_count ?? 0} open positions`} />
+            <KpiTile label="Invested / Equity" value={formatInr(p.equity_value)} sub={p.invested_pct != null ? `${p.invested_pct}% deployed` : 'UNAVAILABLE'} />
+            <KpiTile label="Cash Balance" value={formatInr(p.cash)} sub={p.drawdown_pct != null ? `DD: ${p.drawdown_pct}%` : 'Drawdown unavailable'} />
+            <KpiTile
+              label="Unrealised P&L"
+              value={formatInr(p.unrealised_pnl)}
+              sub={`Realised: ${formatInr(p.realised_pnl)}`}
+              status={p.unrealised_pnl == null ? 'UNAVAILABLE' : p.unrealised_pnl >= 0 ? 'PASS' : 'FAILED'}
+            />
+          </div>
+
+          <div className="v3-card">
+            <div className="v3-card-head">
+              <h2 className="v3-card-title">Fills-Reconstructed Holdings &amp; FIFO Tax Buckets</h2>
+              <span className="v3-muted">Zero-edit broker fills truth source · STCG &lt; 365d · LTCG ≥ 365d</span>
+            </div>
+            {holdings.length === 0 ? (
+              <div className="v3-muted">No open holdings in ledger. Import a contract-note CSV (`date,symbol,side,qty,price,fees`) to reconstruct positions.</div>
+            ) : (
+              <div className="v3-table-wrap">
+                <table className="v3-table">
+                  <thead>
+                    <tr>
+                      <th>Symbol</th>
+                      <th>Qty</th>
+                      <th>Avg Cost</th>
+                      <th>Last Close</th>
+                      <th>Market Value</th>
+                      <th>Weight</th>
+                      <th>Unrealised P&amp;L</th>
+                      <th>Hold Days</th>
+                      <th>Tax Bucket</th>
+                      <th>Days to LTCG</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {holdings.map((h) => (
+                      <tr key={h.symbol}>
+                        <td>
+                          <button
+                            type="button"
+                            className="v3-btn"
+                            onClick={() => navigate(`/stocks/${encodeURIComponent(h.symbol)}`)}
+                          >
+                            <strong>{h.symbol}</strong>
+                          </button>
+                        </td>
+                        <td className="num">{h.qty}</td>
+                        <td className="num">{formatInr(h.avg_cost)}</td>
+                        <td className="num">{h.last_close != null ? formatInr(h.last_close) : 'UNAVAILABLE'}</td>
+                        <td className="num">{formatInr(h.market_value)}</td>
+                        <td className="num">{h.weight_pct != null ? `${h.weight_pct}%` : '—'}</td>
+                        <td className="num">
+                          {h.unrealised_pnl != null ? (
+                            <span style={{ color: h.unrealised_pnl >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontWeight: 600 }}>
+                              {formatInr(h.unrealised_pnl)} ({h.unrealised_pct}%)
+                            </span>
+                          ) : 'UNAVAILABLE'}
+                        </td>
+                        <td className="num">{h.holding_days ?? '—'}</td>
+                        <td><DataStatusPill state={h.tax_bucket === 'LTCG' ? 'PASS' : 'DELAYED'} label={h.tax_bucket || 'STCG'} /></td>
+                        <td className="num">{h.days_to_ltcg ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="v3-grid-2">
+            <div className="v3-card">
+              <div className="v3-card-head">
+                <h2 className="v3-card-title">Stress / What-If Scenario Engine</h2>
+                <DataStatusPill state="EOD" label="Python Risk Engine" />
+              </div>
+              <form onSubmit={handleRunScenario} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+                <label className="v3-muted" htmlFor="shock-input">
+                  Market Shock (%):
+                </label>
+                <input
+                  id="shock-input"
+                  type="number"
+                  step="1"
+                  min="-50"
+                  max="50"
+                  value={shockPct}
+                  onChange={(e) => setShockPct(e.target.value)}
+                  className="v3-search-input num"
+                  style={{ width: 96 }}
+                />
+                <button type="submit" className="v3-btn primary" disabled={scenarioLoading}>
+                  {scenarioLoading ? 'Running...' : 'Simulate Portfolio Shock'}
+                </button>
+              </form>
+              {scenario ? (
+                <div>
+                  <div className="v3-grid-2" style={{ marginBottom: 8 }}>
+                    <div>
+                      <div className="v3-muted">Current NAV</div>
+                      <div className="num" style={{ fontWeight: 700 }}>{formatInr(scenario.current_nav)}</div>
+                    </div>
+                    <div>
+                      <div className="v3-muted">Shocked NAV ({scenario.scenario})</div>
+                      <div className="num" style={{ fontWeight: 700 }}>{formatInr(scenario.shocked_nav)}</div>
+                    </div>
+                  </div>
+                  <div className="v3-muted">
+                    Estimated NAV Impact: <strong className="num">{formatInr(scenario.nav_impact_inr)} ({scenario.nav_impact_pct}%)</strong>
+                  </div>
+                </div>
+              ) : (
+                <div className="v3-muted">Run a beta-weighted market shock to inspect single-position and total-NAV impact.</div>
+              )}
+            </div>
+
+            <div className="v3-card">
+              <div className="v3-card-head">
+                <h2 className="v3-card-title">Order Sheet vs Fills Reconciliation</h2>
+                <DataStatusPill state={recon ? (recon.clean ? 'PASS' : 'EXITS_ONLY') : 'UNAVAILABLE'} />
+              </div>
+              {!recon ? (
+                <div className="v3-muted">No pending order sheet comparison found for latest rebalance session.</div>
+              ) : (
+                <div>
+                  <div className="v3-muted" style={{ marginBottom: 8 }}>
+                    Matched orders: <strong className="num">{recon.matched_count}</strong> · Status:{' '}
+                    <strong>{recon.clean ? 'Clean' : `${(recon.issues || []).length} discrepancy item(s)`}</strong>
+                  </div>
+                  {(recon.issues || []).length > 0 && (
+                    <ul style={{ margin: '0 0 0 18px', fontSize: '0.84rem' }}>
+                      {recon.issues.map((iss, idx) => (
+                        <li key={`${iss.symbol}-${idx}`}>
+                          <code>{iss.symbol}</code> [{iss.type}]: {iss.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {navHistory.length > 0 && (
+            <div className="v3-card">
+              <h2 className="v3-card-title" style={{ marginBottom: 10 }}>Historical NAV Snapshots</h2>
+              <div className="v3-table-wrap">
+                <table className="v3-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>NAV</th>
+                      <th>Cash</th>
+                      <th>Exposure</th>
+                      <th>Drawdown</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {navHistory.slice(-15).reverse().map((row) => (
+                      <tr key={row.date}>
+                        <td className="num">{row.date}</td>
+                        <td className="num">{formatInr(row.nav)}</td>
+                        <td className="num">{formatInr(row.cash)}</td>
+                        <td className="num">{row.exposure != null ? `${(Number(row.exposure) * 100).toFixed(1)}%` : '—'}</td>
+                        <td className="num">{row.drawdown != null ? `${(Number(row.drawdown) * 100).toFixed(2)}%` : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <RunProvenanceBar envelope={envelope} />
+        </>
+      )}
+    </div>
+  );
+}

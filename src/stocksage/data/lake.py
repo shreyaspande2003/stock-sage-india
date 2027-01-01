@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 
 import duckdb
@@ -11,6 +12,18 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from stocksage.data.schema import LAKE_TABLES
+
+
+def _atomic_replace(tmp_path: Path, target: Path, attempts: int = 8) -> None:
+    """Replace target file atomically, retrying briefly on transient Windows file locks."""
+    for attempt in range(attempts):
+        try:
+            tmp_path.replace(target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.04 * (attempt + 1))
 
 
 class DuckDBLake:
@@ -44,7 +57,7 @@ class DuckDBLake:
         arrow_tbl = pa.Table.from_pandas(combined, schema=schema, preserve_index=False)
         tmp_path = target.with_suffix(".parquet.tmp")
         pq.write_table(arrow_tbl, tmp_path, compression="zstd")
-        tmp_path.replace(target)
+        _atomic_replace(tmp_path, target)
         return len(incoming)
 
     def replace(self, table_name: str, df: pd.DataFrame) -> int:
@@ -59,7 +72,7 @@ class DuckDBLake:
         arrow_tbl = pa.Table.from_pandas(normalized, schema=schema, preserve_index=False)
         tmp_path = target.with_suffix(".parquet.tmp")
         pq.write_table(arrow_tbl, tmp_path, compression="zstd")
-        tmp_path.replace(target)
+        _atomic_replace(tmp_path, target)
         return len(normalized)
 
     def read_df(self, table_name: str) -> pd.DataFrame:

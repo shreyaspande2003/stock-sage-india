@@ -7,18 +7,30 @@ const path = require('path');
 const stockRoutes = require('./routes/stocks.cjs');
 const analysisRoutes = require('./routes/analysis.cjs');
 const portfolioRoutes = require('./routes/portfolio.cjs');
+const v3Routes = require('./routes/v3.cjs');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
 // ── Security defaults (personal tool: local-only unless you deliberately expose it) ──
 const HOST = process.env.HOST || (process.env.RENDER || process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
-const defaultOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:3001'];
+const defaultOrigins = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  `http://localhost:${PORT}`,
+  `http://127.0.0.1:${PORT}`,
+];
 if (process.env.RENDER_EXTERNAL_URL) defaultOrigins.push(process.env.RENDER_EXTERNAL_URL);
 if (process.env.RENDER) defaultOrigins.push('https://stock-sage-india.onrender.com');
 const allowed = (process.env.CORS_ORIGINS || defaultOrigins.join(',')).split(',').map(s => s.trim());
 app.disable('x-powered-by');
-app.use(cors({ origin: (origin, cb) => (!origin || allowed.includes(origin) ? cb(null, true) : cb(new Error('Origin not allowed by CORS'))) }));
+app.use(cors((req, cb) => {
+  const origin = req.headers.origin;
+  const host = req.get('host');
+  const isSameHost = Boolean(origin && host && (origin === `http://${host}` || origin === `https://${host}`));
+  const ok = !origin || isSameHost || allowed.includes(origin);
+  cb(ok ? null : new Error('Origin not allowed by CORS'), ok ? { origin: true } : false);
+}));
 app.use(express.json({ limit: '1mb' }));
 
 // Tiny in-memory per-IP rate limiter (no extra dependency). Analysis endpoints burn LLM tokens, so they get a tighter cap.
@@ -41,6 +53,7 @@ app.use('/api/portfolio', rateLimit({ windowMs: 60000, max: 60 }));
 app.use('/api/stocks', stockRoutes);
 app.use('/api/analysis', analysisRoutes);
 app.use('/api/portfolio', portfolioRoutes);
+app.use('/api/v3', v3Routes);
 
 // Health check
 app.get('/api/health', (req, res) => {
