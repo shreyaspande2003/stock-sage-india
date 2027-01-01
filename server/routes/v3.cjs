@@ -3,15 +3,17 @@ const crypto = require('crypto');
 const express = require('express');
 const multer = require('multer');
 const { callPythonV3 } = require('../services/v3Bridge.cjs');
-const { liveStockDetail } = require('../services/v3LiveFallback.cjs');
+const { liveStockDetail, liveImportHoldings } = require('../services/v3LiveFallback.cjs');
+const { parsePortfolioStatement } = require('../services/statementParser.cjs');
 
 const router = express.Router();
-const uploadCsv = multer({
+const uploadStatement = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 2 * 1024 * 1024 },
+  limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    const ok = file.originalname.toLowerCase().endsWith('.csv') || file.mimetype === 'text/csv';
-    cb(ok ? null : new Error('Only .csv fill files are accepted'), ok);
+    const ok = /\.(csv|xlsx|xls|pdf)$/i.test(file.originalname || '')
+      || ['text/csv', 'application/pdf', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel'].includes(file.mimetype);
+    cb(ok ? null : new Error('Only .pdf, .xlsx, .xls, or .csv statement files are accepted'), ok);
   },
 });
 
@@ -128,8 +130,16 @@ router.get('/portfolio/summary', requireOperatorAuth, async (_req, res) => {
   res.json(await callPythonV3('portfolio_summary'));
 });
 
-router.post('/portfolio/import', requireOperatorAuth, uploadCsv.single('fills'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'CSV fills file required.' });
+router.post('/portfolio/import', requireOperatorAuth, uploadStatement.single('fills'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Portfolio statement (.pdf, .xlsx, .xls, or .csv) required.' });
+  const ext = (req.file.originalname || '').toLowerCase();
+  if (ext.endsWith('.pdf') || ext.endsWith('.xlsx') || ext.endsWith('.xls')) {
+    const holdings = await parsePortfolioStatement(req.file.buffer, req.file.originalname);
+    if (!holdings || holdings.length === 0) {
+      return res.status(400).json({ error: 'Could not extract any valid stock holdings from this statement.' });
+    }
+    return res.json(liveImportHoldings(holdings));
+  }
   const csvText = req.file.buffer.toString('utf8');
   return res.json(await callPythonV3('portfolio_import', { csv_text: csvText }));
 });

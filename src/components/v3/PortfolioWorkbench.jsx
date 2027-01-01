@@ -25,6 +25,7 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
   const [shockPct, setShockPct] = useState(-10);
   const [scenarioEnvelope, setScenarioEnvelope] = useState(null);
   const [scenarioLoading, setScenarioLoading] = useState(false);
+  const [filterMode, setFilterMode] = useState('ALL');
 
   const loadPortfolio = () => {
     setLoading(true);
@@ -82,28 +83,41 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
   const recon = p.reconciliation || null;
   const scenario = scenarioEnvelope?.payload || null;
 
+  const totalInvested = holdings.reduce((s, h) => s + ((Number(h.qty) || 0) * (Number(h.avg_cost) || 0)), 0);
+  const exitCount = holdings.filter((h) => String(h.advice?.action || '').includes('EXIT')).length;
+  const profitCount = holdings.filter((h) => {
+    const a = String(h.advice?.action || '');
+    return a.includes('BOOK') || a.includes('TRAIL');
+  }).length;
+  const shownHoldings = filterMode === 'ACTION'
+    ? holdings.filter((h) => {
+        const a = String(h.advice?.action || '');
+        return a.includes('EXIT') || a.includes('BOOK') || a.includes('TRAIL');
+      })
+    : holdings;
+
   return (
     <div>
       <div className="v3-card-head">
         <div>
-          <h1 style={{ margin: 0, fontSize: '1.25rem' }}>Portfolio Workbench</h1>
+          <h1 style={{ margin: 0, fontSize: '1.3rem' }}>My Portfolio &amp; Exit / Hold Advisor</h1>
           <div className="v3-muted">
-            Fills-reconstructed ledger, FIFO STCG/LTCG tax buckets, and order-sheet reconciliation.
+            Upload your Groww / broker PDF, Excel, or CSV statement for live prices and per-stock Cut-Loss, Profit-Booking &amp; Hold calls.
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <label className="v3-btn primary" style={{ display: 'inline-block' }}>
-            {uploading ? 'Importing...' : 'Import Contract Fills (.csv)'}
+            {uploading ? 'Importing...' : 'Import Statement (PDF / Excel / CSV)'}
             <input
               type="file"
-              accept=".csv,text/csv"
+              accept=".pdf,.csv,.xlsx,.xls,application/pdf,text/csv"
               onChange={handleFileChange}
               disabled={uploading}
               style={{ display: 'none' }}
             />
           </label>
           <button type="button" className="v3-btn" onClick={loadPortfolio} disabled={loading}>
-            Refresh Ledger
+            Refresh Live Prices
           </button>
         </div>
       </div>
@@ -133,25 +147,45 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
       {!loading && !error && (
         <>
           <div className="v3-grid-4">
-            <KpiTile label="Net Asset Value (NAV)" value={formatInr(p.nav)} sub={`${p.positions_count ?? 0} open positions`} />
-            <KpiTile label="Invested / Equity" value={formatInr(p.equity_value)} sub={p.invested_pct != null ? `${p.invested_pct}% deployed` : 'UNAVAILABLE'} />
-            <KpiTile label="Cash Balance" value={formatInr(p.cash)} sub={p.drawdown_pct != null ? `DD: ${p.drawdown_pct}%` : 'Drawdown unavailable'} />
+            <KpiTile label="Current Portfolio Value" value={formatInr(p.nav)} sub={`${p.positions_count ?? holdings.length} open positions`} />
+            <KpiTile label="Total Invested" value={totalInvested > 0 ? formatInr(totalInvested) : formatInr(p.equity_value)} sub="Cost basis across holdings" />
             <KpiTile
               label="Unrealised P&L"
               value={formatInr(p.unrealised_pnl)}
-              sub={`Realised: ${formatInr(p.realised_pnl)}`}
+              sub={totalInvested > 0 ? `${((Number(p.unrealised_pnl || 0) / totalInvested) * 100).toFixed(2)}% overall return` : `Realised: ${formatInr(p.realised_pnl)}`}
               status={p.unrealised_pnl == null ? 'UNAVAILABLE' : p.unrealised_pnl >= 0 ? 'PASS' : 'FAILED'}
+            />
+            <KpiTile
+              label="Action Signals"
+              value={`${exitCount + profitCount} Flagged`}
+              sub={`${exitCount} Cut-Loss Review · ${profitCount} Winner Trim/Trail`}
+              status={exitCount > 0 ? 'FAILED' : 'PASS'}
             />
           </div>
 
           <div className="v3-card">
             <div className="v3-card-head">
-              <h2 className="v3-card-title">Fills-Reconstructed Holdings &amp; FIFO Tax Buckets</h2>
-              <span className="v3-muted">Zero-edit broker fills truth source · STCG &lt; 365d · LTCG ≥ 365d</span>
+              <h2 className="v3-card-title">Live Holdings &amp; Advisor Calls ({shownHoldings.length} of {holdings.length})</h2>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={`v3-btn ${filterMode === 'ALL' ? 'primary' : ''}`}
+                  onClick={() => setFilterMode('ALL')}
+                >
+                  All ({holdings.length})
+                </button>
+                <button
+                  type="button"
+                  className={`v3-btn ${filterMode === 'ACTION' ? 'primary' : ''}`}
+                  onClick={() => setFilterMode('ACTION')}
+                >
+                  Action Needed ({exitCount + profitCount})
+                </button>
+              </div>
             </div>
             {holdings.length === 0 ? (
               <div className="v3-muted">
-                No holdings uploaded yet. Import a CSV (`symbol,qty,avg_cost` or contract-note fills `date,symbol,side,qty,price,fees`) to get live <strong>Hold / Book Profit / Exit</strong> guidance for each stock.
+                No holdings uploaded yet. Import a Groww/broker <strong>.pdf</strong>, <strong>.xlsx</strong>, or <strong>.csv</strong> statement to get live <strong>Hold / Book Profit / Exit</strong> guidance for each stock.
               </div>
             ) : (
               <div className="v3-table-wrap">
@@ -170,7 +204,7 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {holdings.map((h) => (
+                    {shownHoldings.map((h) => (
                       <tr key={h.symbol}>
                         <td>
                           <button

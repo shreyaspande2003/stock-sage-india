@@ -258,10 +258,13 @@ async function livePortfolioSummary() {
     );
   }
 
-  const enriched = await mapPool(stored, 6, async (h) => {
+  const enriched = await mapPool(stored, 12, async (h) => {
     try {
-      const q = await yahooFinance.getQuote(h.symbol);
-      const last = round(q.price, 2) ?? h.avg_cost;
+      const q = await Promise.race([
+        yahooFinance.getQuote(h.symbol),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Quote timeout')), 5000)),
+      ]);
+      const last = round(q.price, 2) ?? h.closing_price ?? h.avg_cost;
       const invested = h.qty * h.avg_cost;
       const mv = round(h.qty * last, 2);
       const pnl = round(mv - invested, 2);
@@ -283,20 +286,25 @@ async function livePortfolioSummary() {
         advice,
       };
     } catch {
-      const mv = round(h.qty * h.avg_cost, 2);
+      const last = h.closing_price || h.avg_cost;
+      const mv = round(h.qty * last, 2);
+      const invested = h.qty * h.avg_cost;
+      const pnl = round(mv - invested, 2);
+      const pnlPct = invested > 0 ? round((pnl / invested) * 100, 2) : 0;
+      const advice = evaluateHoldingAdvice(h, last, pnlPct, null);
       return {
         symbol: h.symbol,
         qty: h.qty,
         avg_cost: round(h.avg_cost, 2),
-        last_close: null,
+        last_close: h.closing_price || null,
         market_value: mv,
-        unrealised_pnl: 0,
-        unrealised_pct: 0,
+        unrealised_pnl: pnl,
+        unrealised_pct: pnlPct,
         holding_days: null,
         tax_bucket: 'STCG',
         days_to_ltcg: '—',
         weight_pct: 0,
-        advice: { action: 'UNAVAILABLE', severity: 'NEUTRAL', reason: 'Live quote fetch failed.' },
+        advice,
       };
     }
   });
@@ -325,6 +333,12 @@ async function livePortfolioSummary() {
     },
     [{ name: 'live_portfolio_valuation', passed: true, message: 'Live NSE valuation & Hold/Exit recommendations active.' }],
   );
+}
+
+function liveImportHoldings(holdings) {
+  const clean = (holdings || []).filter((h) => h.symbol && h.qty > 0 && h.avg_cost > 0);
+  writeLocalHoldings(clean);
+  return envelope(new Date().toISOString(), 'LIVE', { imported: clean.length, positions_count: clean.length });
 }
 
 function liveImportCsv(csvText) {
@@ -700,4 +714,4 @@ async function handleV3LiveFallback(action, args = {}) {
   return null;
 }
 
-module.exports = { handleV3LiveFallback, liveStockDetail };
+module.exports = { handleV3LiveFallback, liveStockDetail, liveImportHoldings };

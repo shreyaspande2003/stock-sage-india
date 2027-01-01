@@ -18,6 +18,7 @@ data/*.db-*
 data/ohlcv/
 data/test_fixture/
 data/backtest_report.json
+data/live_holdings.json
 reports/
 
 # Node build/runtime caches

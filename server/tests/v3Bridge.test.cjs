@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const express = require('express');
 const v3Routes = require('../routes/v3.cjs');
+const { parseGrowwPdfText } = require('../services/statementParser.cjs');
 
 function startTestServer() {
   const app = express();
@@ -105,4 +106,24 @@ test('§18 Operator token protects private routes when STOCKSAGE_OPERATOR_TOKEN 
     }
     await new Promise((r) => server.close(r));
   }
+});
+
+test('Groww split-page PDF statement parser pairs stocks, ISINs, quantities, and avg prices', () => {
+  const sampleText = [
+    'Stock Name ISIN Quantity',
+    'CUPID LIMITED INE509F01029 120',
+    'FEDERAL BANK LTD INE171A01029 3',
+    'Average buy price Buy value Closing price Closing value Unrealised P&L',
+    '337.69 40522.8 198.15 23778 -16744.8',
+    '348.3 1044.9 343.25 1029.75 -15.15',
+  ].join('\n');
+
+  const parsed = parseGrowwPdfText(sampleText);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].symbol, 'CUPID');
+  assert.equal(parsed[0].qty, 120);
+  assert.equal(parsed[0].avg_cost, 337.69);
+  assert.equal(parsed[1].symbol, 'FEDERALBNK');
+  assert.equal(parsed[1].qty, 3);
+  assert.equal(parsed[1].avg_cost, 348.3);
 });
