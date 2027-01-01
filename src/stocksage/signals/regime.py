@@ -60,15 +60,19 @@ def compute_regime(
         trend_state = prior_trend_state
 
     breadth = (above_sma200_count / eligible_pool_count * 100.0) if eligible_pool_count > 0 else 0.0
-    trend_ok = trend_state == "ON"
-    breadth_ok = breadth >= cfg.breadth_min_pct
-
-    if trend_ok and breadth_ok:
+    if not cfg.enabled:
         exposure_e = 1.0
-    elif trend_ok or breadth_ok:
-        exposure_e = 0.5
+    elif not cfg.use_breadth:
+        exposure_e = 1.0 if trend_state == "ON" else 0.0
     else:
-        exposure_e = 0.0
+        trend_ok = trend_state == "ON"
+        breadth_ok = breadth >= cfg.breadth_min_pct
+        if trend_ok and breadth_ok:
+            exposure_e = 1.0
+        elif trend_ok or breadth_ok:
+            exposure_e = 0.5
+        else:
+            exposure_e = 0.0
 
     # Optional crash guard (§3.4): if Nifty 500 was >15% below 252d high, cap E at 50%
     # until 3 calendar months after trend turns ON.

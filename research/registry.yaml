@@ -1,0 +1,25 @@
+# StockSage 2 — Pre-Registered Research Hypotheses & Trial Log (§4.3)
+# Every backtest / grid run is appended to `trials` (including failures) so trial count feeds DSR.
+pre_registered_hypotheses:
+  - id: H1
+    statement: Net of costs and tax, CAGR beats Nifty 500 TRI by 2-4 percentage points over a full market cycle
+    fail_condition: Excess CAGR < +1.0 pp or trails passive Nifty200 Momentum 30 TRI hurdle
+  - id: H2
+    statement: Max drawdown <= 35% with trend + breadth exposure overlay
+    fail_condition: Max drawdown > 40% in backtest or live 15% kill switch triggered
+  - id: H3
+    statement: Beats benchmark in at least 50% of calendar years
+    fail_condition: Below 45% of calendar years
+  - id: H4
+    statement: Multi-quarter underperformance streaks are expected without abandoning rules
+    fail_condition: Rule modification during drawdown outside formal G1 re-run
+
+parameter_grid:
+  lookback_mode: [6m+12m, 12m_skip_21d]
+  n: [15, 20, 30]
+  rebalance_frequency: [monthly, quarterly]
+  buffer_multiple: [1.5, 2.0]
+  overlay_mode: [none, trend_only, trend_breadth]
+  catastrophic_stop_atr: [null, 4.0]
+
+trials: []

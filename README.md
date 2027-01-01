@@ -16,4 +16,12 @@ Private, end-of-day, rules-based NSE cash-equity portfolio and validation engine
 uv sync --python 3.12
 uv run pytest -v
 uv run ruff check src tests
+
+# CLI operations
+uv run stocksage --help
+uv run stocksage backfill --start 2026-12-01 --end 2026-12-31
+uv run stocksage nightly --date 2026-12-31
+uv run stocksage preview --date 2026-12-31
+uv run stocksage weekly --date 2026-12-31
+uv run stocksage verify-chain
 ```

@@ -222,6 +222,8 @@ class WeightsStrategyConfig(StrictModel):
 
 
 class OverlayStrategyConfig(StrictModel):
+    enabled: bool = True
+    use_breadth: bool = True
     trend_index: str = "NIFTY_500"
     trend_sma_sessions: int = Field(ge=1, default=200)
     trend_band_pct: float = Field(ge=0, default=2.0)
