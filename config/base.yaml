@@ -1,0 +1,26 @@
+# StockSage 2 — Base Runtime & Data Configuration
+project: stocksage2
+timezone: Asia/Kolkata
+
+paths:
+  raw_dir: data/raw
+  lake_dir: data/lake
+  manual_drop_dir: data/manual_drop
+  sqlite_path: data/ledger.sqlite
+  reports_dir: reports
+
+ingest:
+  timeout_seconds: 15
+  max_retries: 3
+  retry_backoff_seconds: 2.0
+  request_delay_seconds: 0.75
+  default_series:
+    - EQ
+
+quality:
+  min_universe_coverage: 0.99
+  jump_guard_pct: 40.0
+  crosscheck_max_diff_pct: 1.0
+  max_staleness_days: 3
+  min_positive_volume_share: 0.90
+  benchmark_index: NIFTY_500

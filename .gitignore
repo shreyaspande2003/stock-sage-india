@@ -1,35 +1,27 @@
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+*.egg-info/
 
-node_modules
-dist-ssr
-*.local
-
-# Environment variables
-.env
-.env.local
-
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
-.DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-
-# Database
+# Local data lake, raw archives, state, and generated reports
+data/raw/
+data/lake/
+data/manual_drop/
+data/*.sqlite
+data/*.sqlite-*
 data/*.db
-data/*.db-journal
-# Market data cache + generated reports (signals_chain.ndjson is intentionally NOT ignored: commit it)
-data/ohlcv/
-data/test_fixture/
-data/backtest_report.json
+data/*.db-*
+reports/
+
+# Legacy Node artifacts if present locally
+node_modules/
+
+# Secrets & OS
+.env
+.env.*
+.DS_Store
+Thumbs.db

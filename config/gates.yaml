@@ -1,0 +1,39 @@
+# StockSage 2 — Pre-Registered Validation & Promotion Gates (§4.5, §4.6)
+g1_research:
+  min_history_years: 15
+  min_excess_cagr_vs_benchmark_pct: 2.0
+  holdout_max_lag_vs_benchmark_pct: 1.0
+  min_excess_cagr_vs_momentum_fund_pct: 1.0
+  max_drawdown_pct: 35.0
+  stress_max_drawdown_pct: 40.0
+  random_rank_seeds: 1000
+  random_rank_min_percentile: 95.0
+  plateau_min_neighbour_share: 0.70
+  plateau_tolerance_cagr_pct: 1.5
+  max_single_year_excess_share: 0.25
+  bootstrap_draws: 5000
+  bootstrap_confidence_pct: 90.0
+  min_deflated_sharpe_prob: 0.90
+  max_pbo: 0.30
+
+g2_paper:
+  min_months: 6
+  min_rebalances: 6
+  require_zero_unexplained_sheet_diffs: true
+
+g3_small_live:
+  capital_fraction: 0.25
+  min_rebalances: 3
+  max_cost_slippage_multiple: 1.5
+  min_sheet_adherence: 0.95
+
+g4_scale:
+  stages:
+    - capital_fraction: 0.50
+      min_rebalances: 2
+    - capital_fraction: 1.00
+      min_rebalances: 2
+
+kill_switches:
+  live_drawdown_halt_pct: 15.0
+  twelve_month_underperformance_review_pct: 10.0

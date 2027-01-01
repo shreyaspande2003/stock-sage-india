@@ -1,0 +1,14 @@
+# StockSage 2 — Capital Gains & Cash Sleeve Tax Config (§6.5, FY2026-27)
+effective_fy: "2026-27"
+
+capital_gains:
+  stcg_rate: 0.20                   # Short-term capital gains rate (<= 12 months)
+  ltcg_rate: 0.125                  # Long-term capital gains rate (> 12 months)
+  ltcg_annual_exemption_inr: 125000.0
+  cess_rate: 0.04                   # 4% Health & Education Cess on capital gains tax
+  ltcg_holding_days: 365            # Strictly > 365 days qualifies as LTCG for listed equity
+  stt_deductible_in_cg: false       # Under Income Tax Act Sec 48 proviso, STT is excluded from cost/expenses
+
+cash_sleeve:
+  annual_yield: 0.065               # Assumed liquid fund / liquid ETF pre-tax yield
+  slab_rate: 0.30                   # Investor marginal income tax slab (including applicable surcharge/cess)

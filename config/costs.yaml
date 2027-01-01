@@ -1,0 +1,36 @@
+# StockSage 2 — Execution Cost & Market Impact Config (§6.5)
+# All percentage fields are expressed in percent (e.g. 0.1 means 0.1% = 0.001).
+# Verify statutory rates and broker schedule against real contract notes after Budget updates.
+effective_from: "2026-04-01"
+
+brokerage:
+  pct: 0.0                  # Zero equity delivery brokerage default (set e.g. 0.03 or 0.05 if applicable)
+  flat_per_order: 0.0       # Flat per-order brokerage if applicable
+  cap_per_order: 20.0       # Cap when pct brokerage is non-zero
+
+stt:
+  buy_pct: 0.1              # Equity delivery STT on buy value (from 1 Apr 2026)
+  sell_pct: 0.1             # Equity delivery STT on sell value (from 1 Apr 2026)
+  round_to_rupee: true      # Statutory STT rounds to nearest integer rupee per trade/contract
+
+exchange:
+  txn_pct: 0.00297          # NSE CM equity transaction charge (~0.003%; verify on contract note)
+
+sebi:
+  turnover_per_cr: 10.0     # SEBI turnover fee: ₹10 per ₹1 crore (0.0001%)
+
+stamp_duty:
+  buy_pct: 0.015            # Stamp duty on equity delivery buy value (rounded per state/contract rule)
+  round_to_rupee: true
+
+gst:
+  pct: 18.0                 # 18% GST on brokerage + exchange txn charge + SEBI turnover fee
+
+dp_charge:
+  per_sell_scrip_day: 15.93 # Flat DP charge per scrip per sell day (includes 18% GST on ₹13.50)
+  includes_gst: true
+
+impact:
+  base_bps: 10.0            # 10 bps baseline half-spread/slippage
+  coeff_bps: 100.0          # +100 bps * sqrt(order_value / median_value_60d)
+  cap_bps: 150.0            # Capped at 150 bps

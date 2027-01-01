@@ -1,0 +1,49 @@
+# StockSage 2 — Strategy Momentum Core Config (Spec Appendix A)
+strategy_momentum:
+  universe:
+    series: [EQ]
+    min_history_sessions: 252
+    min_median_traded_value_cr: 5.0
+    min_price: 50.0
+    pool_size: 300
+    exclude_if_circuit_sessions_last20_at_least: 3
+    jump_guard_pct: 40.0
+  score:
+    lookbacks_sessions: [126, 252]
+    weights: [0.5, 0.5]
+    vol_window_sessions: 252
+    winsor_z: 3.0
+    skip_recent_sessions: 0       # variant to test: 21
+  selection:
+    n: 20
+    buffer_multiple: 2.0
+    sma_filter_sessions: 200
+    min_pct_of_52w_high: 0.75
+  weights:
+    scheme: equal
+    max_weight: 0.08
+    trim_above: 0.12
+    sector_cap: 0.30
+  overlay:
+    trend_index: NIFTY_500
+    trend_sma_sessions: 200
+    trend_band_pct: 2.0
+    breadth_min_pct: 40.0
+    crash_guard: false            # candidate
+  risk:
+    catastrophic_stop_atr: null   # candidate: 4
+    dd_ladder:
+      - [10.0, 0.5]
+      - [15.0, 0.0]
+    resume_after_sessions: 20
+    monthly_loss_freeze_pct: 8.0
+    max_order_pct_of_median_value: 2.0
+  rebalance:
+    frequency: monthly
+    order_type: limit_at_open
+    limit_tolerance_pct: 0.5
+    tax_defer_window_days: 30     # candidate
+
+costs_ref: config/costs.yaml
+tax_ref: config/tax.yaml
+gates_ref: config/gates.yaml
