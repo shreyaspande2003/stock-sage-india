@@ -128,21 +128,19 @@ export default function StockDiscovery({ navigate, onInspectStock, showAdvanced 
                 <th>Cmp</th>
                 <th onClick={() => toggleSort('rank')} style={{ cursor: 'pointer' }}>Rank</th>
                 <th onClick={() => toggleSort('symbol')} style={{ cursor: 'pointer' }}>Symbol</th>
-                <th onClick={() => toggleSort('close')} style={{ cursor: 'pointer' }}>Close</th>
-                <th onClick={() => toggleSort('r6_pct')} style={{ cursor: 'pointer' }}>6M %</th>
-                <th onClick={() => toggleSort('r12_pct')} style={{ cursor: 'pointer' }}>12M %</th>
-                <th onClick={() => toggleSort('vol_pct')} style={{ cursor: 'pointer' }}>Vol %</th>
+                <th onClick={() => toggleSort('close')} style={{ cursor: 'pointer' }}>Price</th>
                 <th onClick={() => toggleSort('score')} style={{ cursor: 'pointer' }}>Score</th>
-                <th onClick={() => toggleSort('median_val_cr')} style={{ cursor: 'pointer' }}>60d Med</th>
-                <th>Flags / Filter Reason</th>
-                <th>As-Of</th>
+                <th>Verdict / Setup</th>
+                <th>Entry / Stop / Target 1</th>
+                <th>What&apos;s Right / Notes</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
               {loading && items.length === 0 ? (
-                <tr><td colSpan={11} className="v3-muted">Scanning live NSE stocks...</td></tr>
+                <tr><td colSpan={9} className="v3-muted">Scanning live NSE stocks...</td></tr>
               ) : items.length === 0 ? (
-                <tr><td colSpan={11} className="v3-muted">No matching stocks found for current filter.</td></tr>
+                <tr><td colSpan={9} className="v3-muted">No matching stocks found for current filter.</td></tr>
               ) : (
                 items.map((r) => (
                   <tr key={r.symbol}>
@@ -161,15 +159,22 @@ export default function StockDiscovery({ navigate, onInspectStock, showAdvanced 
                       </button>
                     </td>
                     <td className="num">{r.close != null ? `₹${r.close}` : 'UNAVAILABLE'}</td>
-                    <td className="num">{r.r6_pct ?? '—'}</td>
-                    <td className="num">{r.r12_pct ?? '—'}</td>
-                    <td className="num">{r.vol_pct ?? '—'}</td>
-                    <td className="num">{r.score ?? '—'}</td>
-                    <td className="num">₹{r.median_val_cr} Cr</td>
+                    <td className="num"><strong>{r.score ?? '—'}</strong></td>
                     <td>
-                      <DataStatusPill state={r.eligible ? 'PASS' : 'FAILED'} label={r.eligible ? r.flags : r.reasons} />
+                      <DataStatusPill
+                        state={r.trade_worthy ? 'PASS' : r.verdict === 'AVOID' ? 'FAILED' : 'EOD'}
+                        label={r.verdict || r.setup || r.flags}
+                      />
                     </td>
-                    <td className="num v3-muted">{r.as_of}</td>
+                    <td className="num" style={{ fontSize: '0.78rem' }}>
+                      Buy ₹{r.entry ?? r.close ?? '—'} · SL ₹{r.stop ?? '—'} · T1 ₹{r.t1 ?? '—'}
+                    </td>
+                    <td style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>{r.whats_right || r.reasons}</td>
+                    <td>
+                      <button type="button" className="v3-btn primary" onClick={() => navigate(`/stocks/${encodeURIComponent(r.symbol)}`)}>
+                        Analyze →
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}

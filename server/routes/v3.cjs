@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const express = require('express');
 const multer = require('multer');
 const { callPythonV3 } = require('../services/v3Bridge.cjs');
+const { liveStockDetail } = require('../services/v3LiveFallback.cjs');
 
 const router = express.Router();
 const uploadCsv = multer({
@@ -105,6 +106,13 @@ router.get('/discover.csv', async (req, res) => {
 router.get('/stocks/:symbol/snapshot', async (req, res) => {
   const sym = String(req.params.symbol || '').replace(/[^A-Za-z0-9._&-]/g, '').toUpperCase();
   res.json(await callPythonV3('stock_detail', { symbol: sym }));
+});
+
+router.post('/stocks/:symbol/deep-analyze', async (req, res) => {
+  const sym = String(req.params.symbol || '').replace(/[^A-Za-z0-9._&-]/g, '').toUpperCase();
+  const deep = await liveStockDetail(sym, { deepAi: true }).catch(() => null);
+  if (deep) return res.json(deep);
+  return res.json(await callPythonV3('stock_detail', { symbol: sym }));
 });
 
 router.get('/events/:eventId/study', async (req, res) => {

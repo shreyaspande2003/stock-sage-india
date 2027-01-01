@@ -44,6 +44,8 @@ export const getDiscover = (params = {}) => {
   return v3Fetch(`/discover?${q.toString()}`);
 };
 export const getStockSnapshot = (symbol) => v3Fetch(`/stocks/${encodeURIComponent(symbol)}/snapshot`);
+export const runDeepStockAnalysis = (symbol) =>
+  v3Fetch(`/stocks/${encodeURIComponent(symbol)}/deep-analyze`, { method: 'POST' });
 export const getEventStudy = (eventId) => v3Fetch(`/events/${encodeURIComponent(eventId)}/study`);
 export const getIntelligenceFeed = () => v3Fetch('/intelligence/feed');
 export const getPortfolioSummary = () => v3Fetch('/portfolio/summary');

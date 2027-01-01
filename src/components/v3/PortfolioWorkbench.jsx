@@ -150,7 +150,9 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
               <span className="v3-muted">Zero-edit broker fills truth source · STCG &lt; 365d · LTCG ≥ 365d</span>
             </div>
             {holdings.length === 0 ? (
-              <div className="v3-muted">No open holdings in ledger. Import a contract-note CSV (`date,symbol,side,qty,price,fees`) to reconstruct positions.</div>
+              <div className="v3-muted">
+                No holdings uploaded yet. Import a CSV (`symbol,qty,avg_cost` or contract-note fills `date,symbol,side,qty,price,fees`) to get live <strong>Hold / Book Profit / Exit</strong> guidance for each stock.
+              </div>
             ) : (
               <div className="v3-table-wrap">
                 <table className="v3-table">
@@ -159,13 +161,12 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
                       <th>Symbol</th>
                       <th>Qty</th>
                       <th>Avg Cost</th>
-                      <th>Last Close</th>
+                      <th>Live Price</th>
                       <th>Market Value</th>
-                      <th>Weight</th>
                       <th>Unrealised P&amp;L</th>
-                      <th>Hold Days</th>
-                      <th>Tax Bucket</th>
-                      <th>Days to LTCG</th>
+                      <th>Advisor Call</th>
+                      <th>Stop / Target</th>
+                      <th>Why</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -184,7 +185,6 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
                         <td className="num">{formatInr(h.avg_cost)}</td>
                         <td className="num">{h.last_close != null ? formatInr(h.last_close) : 'UNAVAILABLE'}</td>
                         <td className="num">{formatInr(h.market_value)}</td>
-                        <td className="num">{h.weight_pct != null ? `${h.weight_pct}%` : '—'}</td>
                         <td className="num">
                           {h.unrealised_pnl != null ? (
                             <span style={{ color: h.unrealised_pnl >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontWeight: 600 }}>
@@ -192,9 +192,19 @@ export default function PortfolioWorkbench({ navigate, showAdvanced = false }) {
                             </span>
                           ) : 'UNAVAILABLE'}
                         </td>
-                        <td className="num">{h.holding_days ?? '—'}</td>
-                        <td><DataStatusPill state={h.tax_bucket === 'LTCG' ? 'PASS' : 'DELAYED'} label={h.tax_bucket || 'STCG'} /></td>
-                        <td className="num">{h.days_to_ltcg ?? '—'}</td>
+                        <td>
+                          <DataStatusPill
+                            state={h.advice?.severity || 'EOD'}
+                            label={h.advice?.action || 'HOLD'}
+                          />
+                        </td>
+                        <td className="num" style={{ fontSize: '0.78rem' }}>
+                          {h.advice?.stop_price ? `SL ₹${h.advice.stop_price}` : '—'}
+                          {h.advice?.target_price ? ` · T ₹${h.advice.target_price}` : ''}
+                        </td>
+                        <td style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                          {h.advice?.reason || `${h.tax_bucket || 'STCG'} (${h.holding_days ?? '—'}d)`}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
