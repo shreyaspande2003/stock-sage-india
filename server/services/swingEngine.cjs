@@ -123,25 +123,25 @@ function buildSwingPlaybook(quote, technicals, ohlcv = [], marketRegime = null) 
     confluence.push('Trade rejected: Risk (stop loss) is too wide (> 2.5 ATR or > 8%).');
   }
 
-  // Targets
-  let t1 = nearestResistance;
-  let t2 = strongResistance;
-  
-  if (tradeWorthy && bias === 'LONG') {
+  // Targets: ignore tiny intraday noise pivots (< 2 ATR or < 4.5% upside) for swing target levels
+  const minTargetDist = Math.max(2.2 * atr, 1.8 * riskPts, 0.045 * entry);
+  const meaningfulRes = (sr.resistances || []).find((r) => r >= entry + minTargetDist);
+  let t1 = round(Math.max(meaningfulRes || 0, entry + minTargetDist));
+  const meaningfulRes2 = (sr.resistances || []).find((r) => r >= t1 + 1.5 * atr);
+  let t2 = round(Math.max(meaningfulRes2 || 0, t1 + Math.max(2.0 * atr, 0.045 * entry), entry + 3.0 * riskPts));
+
+  if (bias === 'SHORT') {
+    const shortDist = Math.max(2.0 * atr, 1.8 * riskPts, 0.045 * entry);
+    t1 = round(Math.min(nearestSupport || entry - shortDist, entry - shortDist));
+    t2 = round(Math.min(strongSupport || t1 - shortDist, t1 - 2.0 * atr));
+  } else if (tradeWorthy && bias === 'LONG') {
     if (setup === 'HIGH_VELOCITY_BREAKOUT') {
-      // Scaled by ATR volatility: 2.5x ATR for T1, 4.5x ATR for T2
       const atrTarget1 = entry + 2.5 * atr;
-      t1 = round(Math.max(nearestResistance, atrTarget1));
-      t2 = round(Math.max(strongResistance, entry + 4.5 * atr));
+      t1 = round(Math.max(meaningfulRes || 0, atrTarget1, entry + minTargetDist));
+      t2 = round(Math.max(meaningfulRes2 || 0, entry + 4.5 * atr, t1 + 2.0 * atr));
     } else if (setup === 'MEAN_REVERSION') {
-      // Mean reversion targets Bollinger Mid and Upper Bands
-      t1 = round(bb?.middle || entry + 1.5 * atr);
-      t2 = round(bb?.upper || entry + 2.5 * atr);
-    } else {
-      // Standard Breakout / Trend Pullback: Structure or 2.0x ATR minimum
-      const minAtrT1 = entry + 2.0 * atr;
-      t1 = round(nearestResistance && nearestResistance > minAtrT1 ? nearestResistance : minAtrT1);
-      t2 = round(strongResistance && strongResistance > t1 ? strongResistance : entry + 3.5 * atr);
+      t1 = round(Math.max(bb?.middle || 0, entry + minTargetDist));
+      t2 = round(Math.max(bb?.upper || 0, t1 + 1.8 * atr));
     }
   }
 

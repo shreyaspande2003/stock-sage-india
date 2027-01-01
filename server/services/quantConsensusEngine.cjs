@@ -11,9 +11,9 @@ function round(n, d = 2) {
 function calculateQuantConsensus(quote, technicals, historical = [], swingPlaybook = {}, marketRegime = {}, news = [], reddit = {}) {
   const currentPrice = quote?.price || 0;
   const ind = technicals?.indicators || {};
-  const ema20 = ind.movingAverages?.ema20 || null;
-  const ema50 = ind.movingAverages?.ema50 || null;
-  const ema200 = ind.movingAverages?.ema200 || null;
+  const ema20 = ind.ema?.ema21 || ind.movingAverages?.ema20 || null;
+  const ema50 = ind.ema?.ema50 || ind.movingAverages?.ema50 || null;
+  const ema200 = ind.ema?.ema200 || ind.movingAverages?.ema200 || null;
   const rsi = ind.rsi?.value || 50;
   const macd = ind.macd || {};
   const bb = ind.bollingerBands || {};
@@ -30,10 +30,10 @@ function calculateQuantConsensus(quote, technicals, historical = [], swingPlaybo
   let p1Status = 'NEUTRAL';
   let p1Summary = '';
 
-  const hasFullMA = ema20 && ema50 && ema200;
-  const isStage2 = hasFullMA ? (ema20 > ema50 && ema50 > ema200) : (ema20 && ema50 && ema20 > ema50);
-  const isPriceAboveEma20 = ema20 ? currentPrice >= ema20 : true;
-  const isPriceAboveEma50 = ema50 ? currentPrice >= ema50 : true;
+  const hasFullMA = Boolean(ema20 && ema50 && ema200);
+  const isStage2 = hasFullMA ? (ema20 > ema50 && ema50 > ema200) : Boolean(ema20 && ema50 && ema20 > ema50);
+  const isPriceAboveEma20 = Boolean(ema20 && currentPrice >= ema20);
+  const isPriceAboveEma50 = Boolean(ema50 && currentPrice >= ema50);
 
   if (isStage2 && isPriceAboveEma20) {
     p1Score = 25;
@@ -191,34 +191,36 @@ function calculateQuantConsensus(quote, technicals, historical = [], swingPlaybo
   let actionSummary = '';
   let setupName = swingPlaybook?.setup || 'CONSOLIDATION_BASE';
 
-  if (totalScore >= 80) {
+  const isDowntrendStage4 = p1Status === 'BEARISH_STAGE_4' && (!ema200 || currentPrice < ema200);
+
+  if (totalScore >= 80 && !isDowntrendStage4) {
     overallVerdict = 'STRONG_BUY';
     verdictTitle = '🚀 STRONG BUY — BREAKOUT IGNITION';
     verdictGrade = 'A+ (INSTITUTIONAL QUANT CONFLUENCE)';
     verdictBadgeClass = 'badge-strong-buy';
     verdictColor = 'var(--color-buy)';
-    actionSummary = `Breakout setup confirmed by 5-factor mathematical confluence. Enter in primary Buy Zone ₹${entryPrice} – ₹${round(entryPrice * 1.025)}. Target 1: ₹${target1} (+${returnT1Pct}%). Invalidation Stop Loss: ₹${stopLoss} (-${riskPct}%).`;
-  } else if (totalScore >= 65) {
+    actionSummary = `Breakout setup confirmed by 5-factor mathematical confluence. Enter near ₹${entryPrice} – ₹${round(entryPrice * 1.025)}. Target 1: ₹${target1} (+${returnT1Pct}%). Invalidation Stop Loss: ₹${stopLoss} (-${riskPct}%).`;
+  } else if (totalScore >= 65 && !isDowntrendStage4) {
     overallVerdict = 'BUY';
     verdictTitle = '✅ BUY — PULLBACK ACCUMULATION';
     verdictGrade = 'A (HIGH CONFLUENCE)';
     verdictBadgeClass = 'badge-buy';
     verdictColor = 'var(--color-buy)';
     actionSummary = `Strong uptrend geometry. Accumulate on dips near ₹${entryPrice}. Target 1: ₹${target1} (+${returnT1Pct}%). Keep hard stop at ₹${stopLoss}.`;
-  } else if (totalScore >= 45) {
+  } else if (totalScore >= 45 && !isDowntrendStage4) {
     overallVerdict = 'HOLD';
     verdictTitle = '⏳ HOLD — BASE BUILDING / COILING';
     verdictGrade = 'B (NEUTRAL / BASE FORMATION)';
     verdictBadgeClass = 'badge-hold';
     verdictColor = '#f59e0b';
-    actionSummary = `Stock is coiling in a base (${bbWidth}% BB width). Do not chase. Set GTT trigger at ₹${round(entryPrice * 1.01)}. Buy only when volume surges >1.8x.`;
+    actionSummary = `Consolidating in a base (${bbWidth}% BB width). Wait for breakout trigger above ₹${round(entryPrice * 1.015)} on volume >1.5x before adding; swing targets ₹${target1} (+${returnT1Pct}%) / ₹${target2}.`;
   } else {
     overallVerdict = 'AVOID';
     verdictTitle = '🛡️ DEFENSIVE AVOID — CAPITAL PRESERVATION';
     verdictGrade = 'C (POOR CONFLUENCE)';
     verdictBadgeClass = 'badge-sell';
     verdictColor = 'var(--color-sell)';
-    actionSummary = `Lacks positive quantitative alignment. Trading below key moving averages with weak relative strength. Preserve capital and wait for structural trend reversal.`;
+    actionSummary = `Downtrend structure below 20 & 50 EMA${ema200 && currentPrice < ema200 ? ' and 200 DMA' : ''}. Preserve capital and wait for price to reclaim ₹${round(ema50 || entryPrice * 1.05)} before fresh buying.`;
   }
 
   const topNews = Array.isArray(news) && news.length > 0 ? news[0] : null;

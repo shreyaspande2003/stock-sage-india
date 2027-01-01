@@ -120,7 +120,7 @@ async function scoreFastSymbol(item, regimeObj) {
 
   const bullPoints = (quant.pillars || []).filter((p) => p.score >= p.maxScore * 0.7).map((p) => p.summary);
   const bearPoints = (quant.pillars || []).filter((p) => p.score < p.maxScore * 0.55).map((p) => p.summary);
-  const verdict = quant.verdict || (pb.tradeWorthy ? 'BUY' : pb.qualityScore < 40 ? 'AVOID' : 'WAIT');
+  const verdict = quant.overallVerdict || quant.verdict || (pb.tradeWorthy ? 'BUY' : pb.qualityScore < 40 ? 'AVOID' : 'WAIT');
 
   return {
     symbol: sym,
@@ -153,7 +153,7 @@ async function scoreFastSymbol(item, regimeObj) {
 }
 
 async function getFastScannedStocks(regimeObj) {
-  const cacheKey = 'v3:live:fastScan:v2';
+  const cacheKey = 'v3:live:fastScan:v3';
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
@@ -503,7 +503,10 @@ async function liveOverview() {
   const avoidSetups = ranked
     .filter((r) => !r.trade_worthy && (r.verdict === 'AVOID' || r.verdict === 'SELL' || r.score < 55))
     .slice(0, 5);
-  const exitHoldings = (portfolio.payload?.holdings || []).filter((h) => h.advice?.action?.includes('EXIT') || h.advice?.action?.includes('BOOK'));
+  const exitHoldings = (portfolio.payload?.holdings || []).filter((h) => {
+    const a = String(h.advice?.action || '');
+    return a.includes('EXIT') || a.includes('SWITCH') || a.includes('BOOK');
+  });
 
   return envelope(
     regime?.asOf || new Date().toISOString(),
@@ -621,7 +624,7 @@ function buildAdvisorPayload(pkt, globalCues, expertObj, heldPos = null) {
     : null;
 
   return {
-    verdict: ex.chiefStrategist?.overallVerdict || qc.verdict || ex.trader?.action || pb.bias || 'WAIT',
+    verdict: ex.chiefStrategist?.overallVerdict || qc.overallVerdict || qc.verdict || ex.trader?.action || pb.bias || 'WAIT',
     confidence: ex.chiefStrategist?.confidenceScore ?? ex.trader?.confidence ?? 5,
     action_summary: ex.chiefStrategist?.actionableSummary || ex.trader?.plan || qc.actionSummary || pb.explain?.howToTrade,
     debate_winner: ex.researchManager?.winner || (qc.score >= 65 ? 'BULL THESIS' : 'CAUTIOUS'),
@@ -650,8 +653,8 @@ function buildAdvisorPayload(pkt, globalCues, expertObj, heldPos = null) {
     bias: pb.bias || 'NEUTRAL',
     quality_score: round(qc.score ?? pb.qualityScore, 1),
     rsi: round(t.indicators?.rsi?.value ?? t.rsi14 ?? t.rsi, 1),
-    ema20: round(t.indicators?.movingAverages?.ema20 ?? t.ema20, 2),
-    ema50: round(t.indicators?.movingAverages?.ema50 ?? t.ema50, 2),
+    ema20: round(t.indicators?.ema?.ema21 ?? t.indicators?.ema?.ema9 ?? t.indicators?.movingAverages?.ema20 ?? t.ema20, 2),
+    ema50: round(t.indicators?.ema?.ema50 ?? t.indicators?.movingAverages?.ema50 ?? t.ema50, 2),
     adx: round(t.indicators?.adx?.adx ?? t.adx14 ?? t.adx, 1),
     rs_rating: round(pkt.relativeStrength?.rsRating, 0),
     how_to_trade: pb.explain?.howToTrade || '',
@@ -696,10 +699,10 @@ async function liveStockDetail(symbol, { deepAi = false } = {}) {
       series: pkt.quote.exchange || 'NSE',
       last_close: round(pkt.quote.price, 2),
       change_pct: round(pkt.quote.changePercent, 2),
-      sma200: round(pkt.quote.twoHundredDayAvg || pkt.technicals?.indicators?.movingAverages?.ema200, 2),
+      sma200: round(pkt.quote.twoHundredDayAvg || pkt.technicals?.indicators?.ema?.ema200 || pkt.technicals?.indicators?.movingAverages?.ema200, 2),
       high_52w: round(pkt.quote.fiftyTwoWeekHigh, 2),
       low_52w: round(pkt.quote.fiftyTwoWeekLow, 2),
-      atr14: round(pkt.technicals?.indicators?.atr, 2),
+      atr14: round(pkt.technicals?.indicators?.atr?.value ?? pkt.technicals?.indicators?.atr, 2),
       median_val_cr: round(((pkt.quote.avgVolume || pkt.quote.volume || 0) * (pkt.quote.price || 0)) / 1e7, 2),
       pe: round(pkt.quote.pe, 2),
       market_cap_cr: pkt.quote.marketCap ? round(pkt.quote.marketCap / 1e7, 0) : null,

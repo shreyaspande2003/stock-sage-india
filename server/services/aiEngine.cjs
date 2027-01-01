@@ -259,9 +259,10 @@ function generateDeterministicExpertSynthesis(stockData) {
 
   const price = quote.price || 0;
   const quantScore = quant.score || t.overallTechnicalScore || 50;
-  const isBullish = quantScore >= 65 || quant.overallVerdict === 'BUY' || quant.overallVerdict === 'STRONG_BUY';
   const isBearish = quantScore < 45 || quant.overallVerdict === 'SELL' || quant.overallVerdict === 'STRONG_SELL';
-  const verdict = isBullish ? (quantScore >= 80 ? 'STRONG_BUY' : 'BUY') : isBearish ? 'SELL' : 'HOLD';
+  const isAvoid = quant.overallVerdict === 'AVOID' || isBearish;
+  const isBullish = !isAvoid && (quantScore >= 65 || quant.overallVerdict === 'BUY' || quant.overallVerdict === 'STRONG_BUY');
+  const verdict = isBullish ? (quantScore >= 80 ? 'STRONG_BUY' : 'BUY') : (quant.overallVerdict === 'AVOID' ? 'AVOID' : isBearish ? 'SELL' : 'HOLD');
 
   // 1. Technical Analyst
   const rsiVal = ind.rsi?.value || 50;

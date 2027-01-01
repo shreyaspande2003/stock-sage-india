@@ -153,7 +153,13 @@ export default function StockResearch({ symbol, navigate, showAdvanced = false }
 
               <div className="v3-grid-4" style={{ marginBottom: 0 }}>
                 <div>
-                  <div className="v3-kpi-lbl">Buy Zone / Entry</div>
+                  <div className="v3-kpi-lbl">
+                    {String(adv.verdict || '').includes('BUY')
+                      ? 'Buy Zone / Entry'
+                      : String(adv.verdict || '').includes('AVOID')
+                        ? 'Current Price (Avoid New Buy)'
+                        : 'Current Price / Watch Level'}
+                  </div>
                   <div className="num" style={{ fontSize: '1.15rem', fontWeight: 700 }}>
                     {adv.entry ? `₹${adv.entry}` : '—'}
                   </div>
