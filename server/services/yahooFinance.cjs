@@ -124,25 +124,39 @@ async function getHistorical(symbol, range = '6mo', interval = '1d') {
     else if (range === '1y') period1.setFullYear(now.getFullYear() - 1);
     else period1.setMonth(now.getMonth() - 1); // fallback 1 month
 
-    const result = await yahooFinance.historical(ySymbol, {
+    // Use chart() instead of deprecated historical() so intraday null-close bars never throw
+    const chartRes = await yahooFinance.chart(ySymbol, {
       period1,
       period2: now,
-      interval: interval
+      interval,
     });
+    const quotes = chartRes?.quotes || [];
 
-    if (!result || !result.length) {
+    if (!quotes.length) {
       throw new Error(`No historical data for ${symbol}`);
     }
 
-    const ohlcv = result.map(d => ({
-      date: d.date.toISOString().split('T')[0],
-      timestamp: Math.floor(d.date.getTime() / 1000),
-      open: d.open || 0,
-      high: d.high || 0,
-      low: d.low || 0,
-      close: d.close || 0,
-      volume: d.volume || 0,
-    })).filter(d => d.close > 0);
+    const seenDates = new Set();
+    const ohlcv = [];
+    for (const d of quotes) {
+      if (!d || !d.date || d.close == null || d.close <= 0) continue;
+      const dateStr = new Date(d.date).toISOString().split('T')[0];
+      if (seenDates.has(dateStr)) continue;
+      seenDates.add(dateStr);
+      ohlcv.push({
+        date: dateStr,
+        timestamp: Math.floor(new Date(d.date).getTime() / 1000),
+        open: d.open || d.close,
+        high: d.high || d.close,
+        low: d.low || d.close,
+        close: d.close,
+        volume: d.volume || 0,
+      });
+    }
+
+    if (!ohlcv.length) {
+      throw new Error(`No closed historical bars for ${symbol}`);
+    }
 
     cache.set(cacheKey, ohlcv, 3600); // 1-hour cache
     return ohlcv;
